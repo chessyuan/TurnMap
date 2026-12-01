@@ -8,7 +8,13 @@ export type HistoryStep =
   | { readonly kind: 'snapshot'; readonly snapshot: ConversationSnapshot }
   | { readonly kind: 'stalled' };
 
-export interface ChatGPTAdapter {
+export interface ReadingNavigation {
+  /** Only advertise when reveal/locate verifies the exact requested heading. */
+  readonly supportsHeadingTargets?: true;
+  watchReading?(conversationId: ConversationId, signal: AbortSignal): AsyncIterable<Result<MessageRef | null>>;
+}
+
+export interface ChatGPTAdapter extends ReadingNavigation {
   currentConversation(signal?: AbortSignal): Promise<Result<ConversationMetadata | null>>;
   observe(conversationId: ConversationId, signal: AbortSignal): AsyncIterable<Result<ConversationSnapshot>>;
   readOlder(conversationId: ConversationId, signal: AbortSignal): Promise<Result<HistoryStep>>;
@@ -26,6 +32,11 @@ export interface MessagePage extends IndexSummary {
   readonly nextCursor: string | null;
 }
 
+/** Omitted fields retain their committed values. An empty tags array clears all tags. */
+export type BookmarkUpdate =
+  | { readonly note: string; readonly tags?: readonly string[] }
+  | { readonly note?: string; readonly tags: readonly string[] };
+
 export interface MessageRepository {
   applySnapshot(snapshot: ConversationSnapshot, signal?: AbortSignal): Promise<Result<IndexSummary>>;
   getIndex(conversationId: ConversationId, signal?: AbortSignal): Promise<Result<ConversationIndex | null>>;
@@ -34,6 +45,9 @@ export interface MessageRepository {
   readMessages(request: MessagePageRequest, signal?: AbortSignal): Promise<Result<MessagePage>>;
   putBookmark(target: MessageRef, note: string, signal?: AbortSignal): Promise<Result<Bookmark>>;
   removeBookmark(target: MessageRef, signal?: AbortSignal): Promise<Result<void>>;
+  putBookmarkDetails?(target: MessageRef, update: BookmarkUpdate, signal?: AbortSignal): Promise<Result<Bookmark>>;
+  renameTopic?(conversationId: ConversationId, topicId: string, title: string, signal?: AbortSignal): Promise<Result<IndexSummary>>;
+  reorderTopics?(conversationId: ConversationId, topicIds: readonly string[], expectedRevision: number, signal?: AbortSignal): Promise<Result<IndexSummary>>;
 }
 
 export interface SearchQuery extends MessagePageRequest {
@@ -43,6 +57,8 @@ export interface SearchQuery extends MessagePageRequest {
 
 export interface SearchHit extends MessageRef {
   readonly role: MessageRole;
+  /** One-based position in the indexed conversation at SearchPage.revision. */
+  readonly ordinal?: number;
   readonly excerpt: string;
   /** Half-open UTF-16 offsets in excerpt. */
   readonly ranges: readonly { readonly start: number; readonly end: number }[];
@@ -76,15 +92,16 @@ export type IndexStatus = BackfillProgress & (
   | { readonly phase: 'failed'; readonly error: TurnMapError }
 );
 
-export interface NavigationService {
+export interface NavigationService extends ReadingNavigation {
   capture(conversationId: ConversationId, signal: AbortSignal): Promise<Result<void>>;
   locate(target: MessageRef, signal?: AbortSignal): Promise<Result<void>>;
   backfill(request: BackfillRequest, signal: AbortSignal): AsyncIterable<IndexStatus>;
 }
 
 export interface PanelServices {
-  readonly repository: Pick<MessageRepository, 'watchIndex' | 'putBookmark' | 'removeBookmark'>;
-  readonly navigation: Pick<NavigationService, 'locate' | 'backfill'>;
+  readonly repository: Pick<MessageRepository,
+    'watchIndex' | 'putBookmark' | 'removeBookmark' | 'putBookmarkDetails' | 'renameTopic' | 'reorderTopics'>;
+  readonly navigation: Pick<NavigationService, 'locate' | 'backfill' | keyof ReadingNavigation>;
   readonly search: SearchService;
 }
 

@@ -1,4 +1,4 @@
-# 共享接口 v1
+# 共享接口 v1.1
 
 编译器使用 [models.ts](../src/shared/models.ts)、[ports.ts](../src/shared/ports.ts) 和 [result.ts](../src/shared/result.ts)。模块从 `src/shared` 的类型入口导入。下列表格规定调用时序、持久化和失败语义。公共签名和本文由主控同步修改。
 
@@ -11,8 +11,8 @@
 | `ConversationSnapshot` | A → C → B | 一次 DOM 观测。含 metadata、观测时间、按旧到新排列的消息、窗口锚点与开头证据。可多次交付。 |
 | `NavigationItem` | B → D | 消息复合身份、角色、纯文本预览和 `Bookmark \| null`。预览合并连续空白，最多取前 120 个 Unicode 码点。 |
 | `IndexStatus` | C → D | 单次向前补全的状态流。携带会话 ID、已完成步数和最近读取或提交的索引摘要。终态详见下表。 |
-| `Bookmark` | B → D | 每个消息复合键对应一条收藏。备注允许空字符串，数据库负责创建和更新时间。 |
-| `TopicGroup` | 后续分组模块 ↔ B | 组 ID 在会话内唯一。成员是该会话中不重复的有序消息 ID。 |
+| `Bookmark` | B → D | 每个消息或标题目标各自对应一条收藏。备注允许空字符串，数据库负责创建和更新时间。 |
+| `TopicGroup` | B → D | 组 ID 在会话内唯一。成员是该会话中不重复的有序消息 ID，组顺序见 index.topics。 |
 | `PromptTemplate` | 后续模板模块 ↔ B | 模板 ID 在当前扩展 profile 内唯一。标题与正文为纯文本，包含创建和更新时间。 |
 
 所有时间均为 Unix 毫秒。ID 为非空稳定字符串。禁止使用 DOM 数组下标、消息文本或随机数生成跨重载消息 ID。尚无稳定 ID 的流式节点留待后续观测。DOM 顺序只在本次窗口内有效。索引是本机观察到的会话消息集合，编辑分支或虚拟化都可能使已收藏的消息暂时无法定位。
@@ -95,8 +95,23 @@
 | `src/data/client.ts` | `createRepositoryClient(): MessageRepository` |
 | `src/data/worker.ts` | `registerRepositoryHandlers(): void`，在 Worker 顶层调用一次 |
 | `src/services/index.ts` | `createSearchService(repository: MessageRepository): SearchService` 与 `createNavigationService(adapter: ChatGPTAdapter, repository: MessageRepository): NavigationService` |
-| `src/ui/panel.ts` | `mountPanel: MountPanel`，参数为 root、conversationId、PanelServices、signal |
+| `src/content/ui/panel/index.ts` | `mountPanel: MountPanel`，参数为 root、conversationId、PanelServices、signal |
 
 mountPanel 同步安装面板，异步数据和操作结果通过注入的端口返回。signal 中止时关闭订阅、解除事件绑定并清理该次挂载的内容。搜索或会话发生变化后丢弃旧请求的迟到结果。模块错误转为可见状态，提前中止的挂载直接结束。
 
-`TopicGroup` 与 `PromptTemplate` 在此阶段冻结记录形状和存储键。分组和模板的交互、读写 API 在相应里程碑由主控另行评审。
+## 目录、阅读位置、收藏与主题
+
+本轮分工由 A 提供可见消息和标题，B 提供索引、SearchService、收藏与主题数据，C 和 D 消费相同的阅读位置。D 的挂载入口位于 `src/content/ui/panel/index.ts`，具名导出 `mountPanel: MountPanel`。下列字段和新增方法均为可选，旧调用方可以继续使用 v1 的消息级操作。
+
+| 用途 | 共享数据或调用 | 交付语义 |
+| --- | --- | --- |
+| 目录与标题定位 | `ConversationMessage.headings`、`NavigationItem.headings`、`MessageRef.headingId` | A 按可见 Markdown 标题的文档顺序交付 `MessageHeading { id, level, text }`，B 将其投影给 UI。同名标题必须有不同的键，键稳定于该条消息内的重绘。缺省表示尚无标题信息，空数组表示已观察且无标题。缺省字段不能擦掉已有证据。 |
+| 当前阅读节点 | `navigation.watchReading(conversationId, signal)` | 冷流，交付初值及后续实际阅读位置的 `Result<MessageRef \| null>`。null 表示当前无可识别节点。可合并重复位置，换页、取消及关闭行为与 observe 一致。C、D 均从同一生产者取值。 |
+| 精确跳转 | `navigation.locate({ conversationId, messageId, headingId }, signal)` | A 的 reveal 与上层 locate 只有实际验证标题才可声明 `supportsHeadingTargets: true`。UI 只向声明该能力的提供者发送标题目标。原消息或标题已卸载时返回 NOT_RENDERED。点击成功不能代替阅读位置观测。 |
+| 搜索序号 | `SearchHit.ordinal` | B 可返回 SearchPage.revision 下从 1 开始的消息序号。缺省时，D 可用同一会话、同一修订 index.items 中的位置计算。摘要、高亮区间及结果顺序直接取自 SearchService。 |
+| 收藏视图 | `ConversationIndex.bookmarks`、`Bookmark.tags` | bookmarks 是该修订的完整收藏投影，含整条消息及每个独立标题的目标。旧 index 缺少该字段时只读取 items 中的 bookmark。NavigationItem.bookmark 专指整条消息。旧 Bookmark 缺少 tags 时按空数组读取。 |
+| 写收藏 | `repository.putBookmarkDetails(target, update, signal?)` | B 对目标原子 upsert。更新至少含 note 或 tags 之一，省略字段保留，首次创建默认空备注和空标签。标签去首尾空白、去空、按首次出现去重，空数组清空标签。旧 putBookmark 写备注时保留现有标签。 |
+| 删收藏 | `repository.removeBookmark(target, signal?)` | 实现 putBookmarkDetails 即承诺删除按完整目标匹配。删除一个标题保留同消息其他标题及整条消息的收藏。消费旧仓库时，标题收藏的增删功能不可用。 |
+| 主题视图与写入 | `ConversationIndex.topics`、`repository.renameTopic(id, topicId, title, signal?)`、`repository.reorderTopics(id, topicIds, expectedRevision, signal?)` | id 为会话 ID。组按数组顺序展示，消息计数、范围和组内目录取自同一修订的 items 与成员 ID。改名的标题须有非空文本，缺失组返回 NOT_FOUND。重排传入完整 ID 排列和 UI 所见修订，重复、遗漏或外来 ID 返回 INVALID_INPUT，过期修订返回 ORDER_CONFLICT。 |
+
+收藏及主题写调用均在事务提交后返回。主题写入的成功值为 IndexSummary，两者的变化均由 watchIndex 发布。重要结论、最终方案、待处理事项可作为收藏标签。缺少增强端口时 UI 仍可使用可用的 v1 能力，并能说明未提供的操作。旧库的消息级收藏在 B 的迁移或读取映射中保留，旧复合主键继续表示整条消息。

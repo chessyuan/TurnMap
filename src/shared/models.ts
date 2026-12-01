@@ -5,12 +5,21 @@ export type MessageRole = 'user' | 'assistant';
 export interface MessageRef {
   readonly conversationId: ConversationId;
   readonly messageId: MessageId;
+  /** Present only when the target is a heading inside the message. */
+  readonly headingId?: string;
+}
+
+export interface MessageHeading {
+  readonly id: string;
+  readonly level: 1 | 2 | 3 | 4 | 5 | 6;
+  readonly text: string;
 }
 
 export interface ConversationMessage extends MessageRef {
   readonly role: MessageRole;
   readonly text: string;
   readonly state: 'streaming' | 'final' | 'unknown';
+  readonly headings?: readonly MessageHeading[];
 }
 
 export interface ConversationMetadata {
@@ -32,6 +41,7 @@ export interface ConversationSnapshot {
 
 export interface Bookmark extends MessageRef {
   readonly note: string;
+  readonly tags?: readonly string[];
   readonly createdAt: number;
   readonly updatedAt: number;
 }
@@ -40,6 +50,7 @@ export interface NavigationItem extends MessageRef {
   readonly role: MessageRole;
   readonly preview: string;
   readonly bookmark: Bookmark | null;
+  readonly headings?: readonly MessageHeading[];
 }
 
 export interface IndexSummary {
@@ -52,6 +63,10 @@ export interface IndexSummary {
 export interface ConversationIndex extends IndexSummary {
   readonly metadata: ConversationMetadata;
   readonly items: readonly NavigationItem[];
+  /** All saved targets, including individual headings, in this revision. */
+  readonly bookmarks?: readonly Bookmark[];
+  /** Display order is the order of this array. */
+  readonly topics?: readonly TopicGroup[];
 }
 
 export interface TopicGroup {
