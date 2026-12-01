@@ -28,10 +28,10 @@ npm run test:e2e
 | --- | --- |
 | A | 在 DOM 夹具中区分用户/助手与同文不同 ID，处理流式变化、虚拟化窗口和重新挂载。切换路由和中止时移除监听。单步加载须在时限内返回，定位须核对真实目标和可见位置。 |
 | B | IndexedDB 重开可读，旧版本迁移保留数据，两标签并发无丢失更新。重放快照和收藏、旧观测、无锚点、事务中止均有断言。索引首值与随后更新之间无空档，修订过期可识别。 |
-| C | 测试替身只能放在本模块测试目录。验证搜索无匹配、Unicode 区间、角色过滤与跨页一致性。定位区分未知消息、未渲染和已切换会话。补全验证步数上限、停滞、BUSY、取消、存储错误及唯一终态。 |
+| C | 验证 10、100、500、1000 条消息的刻度渲染、可见窗口、预览与键盘跳转。滚动时核对实际阅读位置与高亮。 |
 | D | 注入 PanelServices，在 Shadow Root 验证键盘、焦点、空索引、过期结果、无匹配及错误提示。收藏等待提交，补全显示真实计数，路由切换或卸载后不再渲染旧数据。 |
 
-Vitest 默认收集 `tests/unit/**/*.test.ts`。DOM 用例可在文件顶部使用 `// @vitest-environment happy-dom`。例如可用 `npm test -- tests/unit/data` 运行数据模块单测。需要浏览器布局或滚动证据时，使用 Playwright。
+模块自己的测试目录见[文件所有权](FILE_OWNERSHIP.md)。Vitest 收集 tests 下的 `*.test.ts`，跳过 e2e 子目录。dom、ui-panel、ui-rail 和基线 unit/ui 目录使用 happy-dom，其余目录使用 Node。Playwright 收集 `*.spec.ts`、`*.e2e.ts` 及 e2e 子目录中的 `*.test.ts`。例如用 `npm test -- tests/ui-panel` 运行面板单测，用 `npm run test:e2e -- ui-panel` 运行面板浏览器用例。
 
 ## M2 跨模块验收
 

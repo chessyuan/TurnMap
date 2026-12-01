@@ -6,23 +6,25 @@ TurnMap 把平台 DOM、持久数据、应用服务和界面分给四个所有�
 
 ```mermaid
 flowchart LR
-    A["A · ChatGPT DOM 适配器"] -->|消息快照| C["C · 导航与搜索"]
-    C -->|reveal / readOlder| A
-    D["D · Shadow DOM 面板"] -->|定位、补全、搜索| C
-    C <-->|快照写入、分页读取| B["B · 仓库客户端"]
-    D <-->|索引订阅、收藏| B
+    A["A · ChatGPT DOM 适配器"] -->|消息快照| N["导航与采集协调"]
+    N -->|reveal / readOlder| A
+    C["C · 刻度与预览"] <-->|定位与阅读位置| N
+    D["D · Shadow DOM 抽屉"] <-->|定位与阅读位置| N
+    N <-->|快照写入、分页读取| B["B · 仓库与搜索服务"]
+    C <-->|索引订阅| B
+    D <-->|索引、搜索、收藏、主题| B
     B <-->|Chrome runtime 消息与端口| W["B · Worker 仓库"]
     W <-->|事务| DB[("扩展 IndexedDB")]
 ```
 
 | 目录 | 职责与边界 |
 | --- | --- |
-| `src/shared/` | 领域模型、服务签名和错误的唯一来源。类型入口为 `index.ts`。 |
+| `src/shared/index.ts` | 领域模型、服务签名和错误的公共类型入口。 |
 | `src/entrypoints/` | 主控组合根。内容脚本绑定当前会话的生命周期。Worker 在脚本顶层注册消息监听，使休眠后的首次请求也能唤醒它。 |
-| `src/adapter/` | 唯一读取站点消息 DOM、滚动对话和验证目标节点的模块。只输出可序列化快照。 |
-| `src/data/` | 负责 Worker 数据库、事务、客户端与消息协议两端、索引投影及跨标签页通知。 |
-| `src/services/` | 在内容脚本侧组合注入的适配器和仓库，执行采集、定位、历史补全与分页搜索。 |
-| `src/ui/` | 只在扩展 Shadow Root 内渲染。通过 `PanelServices` 读取索引、显示状态、响应用户操作。 |
+| `src/content/adapters/chatgpt/`、`extraction/`、`observers/`（均在 content 下） | A 识别站点可见消息 DOM、交付快照和标题，管理页面观察器及定位。 |
+| `src/background/database/`、`src/shared/indexing/`、`src/shared/search/` | B 负责数据库、事务、索引投影、全文检索、收藏和主题。 |
+| `src/content/ui/rail/`、`src/content/ui/preview/` | C 渲染刻度与预览，跟踪阅读位置，调用统一定位服务。 |
+| `src/content/ui/toc/`、`src/content/ui/panel/`、`src/content/ui/bookmarks/` | D 在扩展 Shadow Root 内渲染目录与抽屉，通过 PanelServices 访问业务数据。 |
 
 ## 扩展上下文
 
@@ -38,7 +40,7 @@ flowchart LR
 | `conversations` | `conversationId` | 元数据、已知消息的有序 ID、递增修订号及已到达开头的证据。 |
 | `messages` | `[conversationId, messageId]` | 消息正文、角色、流状态及最近有效观测时间。 |
 | `bookmarks` | `[conversationId, messageId]` | 每条消息最多一条收藏，含备注和时间。 |
-| `topicGroups` | `[conversationId, id]` | 会话内的主题组，供后续里程碑使用。 |
+| `topicGroups` | `[conversationId, id]` | 会话内的主题组，M1 用于主题抽屉。 |
 | `promptTemplates` | `id` | 当前扩展 profile 的提示词模板，供后续里程碑使用。 |
 
 数据库名为 `turnmap`。基础版创建上述五个空 store。B 负责以后向前迁移及保留旧数据。快照合并或收藏更新涉及的记录和会话修订号在同一事务提交。订阅通知在提交后发送。第一个版本使用会话内有序 ID 生成索引，正文按需分页，避免让 UI 通过整段会话文本来构建目录。

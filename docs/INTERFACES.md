@@ -1,4 +1,4 @@
-# 共享接口 v1
+# 共享接口 v1.1
 
 编译器使用 [models.ts](../src/shared/models.ts)、[ports.ts](../src/shared/ports.ts) 和 [result.ts](../src/shared/result.ts)。模块从 `src/shared` 的类型入口导入。下列表格规定调用时序、持久化和失败语义。公共签名和本文由主控同步修改。
 
@@ -11,8 +11,8 @@
 | `ConversationSnapshot` | A → C → B | 一次 DOM 观测。含 metadata、观测时间、按旧到新排列的消息、窗口锚点与开头证据。可多次交付。 |
 | `NavigationItem` | B → D | 消息复合身份、角色、纯文本预览和 `Bookmark \| null`。预览合并连续空白，最多取前 120 个 Unicode 码点。 |
 | `IndexStatus` | C → D | 单次向前补全的状态流。携带会话 ID、已完成步数和最近读取或提交的索引摘要。终态详见下表。 |
-| `Bookmark` | B → D | 每个消息复合键对应一条收藏。备注允许空字符串，数据库负责创建和更新时间。 |
-| `TopicGroup` | 后续分组模块 ↔ B | 组 ID 在会话内唯一。成员是该会话中不重复的有序消息 ID。 |
+| `Bookmark` | B → D | 每个消息或标题目标各自对应一条收藏。备注允许空字符串，数据库负责创建和更新时间。 |
+| `TopicGroup` | B → D | 组 ID 在会话内唯一。成员是该会话中不重复的有序消息 ID，组顺序见 index.topics。 |
 | `PromptTemplate` | 后续模板模块 ↔ B | 模板 ID 在当前扩展 profile 内唯一。标题与正文为纯文本，包含创建和更新时间。 |
 
 所有时间均为 Unix 毫秒。ID 为非空稳定字符串。禁止使用 DOM 数组下标、消息文本或随机数生成跨重载消息 ID。尚无稳定 ID 的流式节点留待后续观测。DOM 顺序只在本次窗口内有效。索引是本机观察到的会话消息集合，编辑分支或虚拟化都可能使已收藏的消息暂时无法定位。
@@ -42,7 +42,7 @@
 | `ChatGPTAdapter.observe` | 会话 ID、signal → 快照结果流 | 先采集当前窗口，再合并连续 DOM 变化。只处理绑定会话的可识别消息。路由切换终止旧流。 |
 | `ChatGPTAdapter.readOlder` | 会话 ID、signal → 一个 HistoryStep | 每次最多尝试加载一个更早窗口。返回 snapshot 或 stalled。单次等待新 DOM 的上限为 5 秒。只有站点明确的开头标志或可核对的首条消息证据才允许标记 historyStartReached。单独出现 scrollTop 为零或超时，均不足以确认开头。 |
 | `ChatGPTAdapter.reveal` | MessageRef、可选 signal → void | 只在当前会话中按稳定 ID 寻址，滚动后确认相同目标已进入可视滚动区域才返回成功，目标未渲染时返回 NOT_RENDERED。 |
-| `NavigationService.capture` | 会话 ID、signal → 长生命周期的完成结果 | C 顺序消费 observe，并等待 B 的 applySnapshot 完成。取消、换页或不可恢复的采集、写入错误会结束此调用。同页重复启动返回 BUSY。 |
+| `NavigationService.capture` | 会话 ID、signal → 长生命周期的完成结果 | 导航服务顺序消费 observe，并等待 B 的 applySnapshot 完成。取消、换页或不可恢复的采集、写入错误会结束此调用。同页重复启动返回 BUSY。 |
 
 首个非空窗口可用 `placement.kind = overlap` 建立顺序。后续窗口用共同消息 ID 对齐，已有消息的相对顺序须相容。不重叠的窗口须提供 `before` 或 `after` 及紧邻窗口的已知外部 anchorId。数据层无法确定插入位置时返回 ORDER_CONFLICT，整个事务保持原样。空窗口可更新元数据，窗口里未出现的消息和它的收藏继续保留。
 
@@ -64,14 +64,14 @@
 
 ## 搜索与定位
 
-- `SearchService.search(query, signal?) → Result<SearchPage>`。C 在指定会话的已提交消息上分页扫描。对去首尾空白的非空查询做区分大小写的字面子串匹配，可按角色过滤。每条消息最多一个命中，按索引顺序返回。
+- `SearchService.search(query, signal?) → Result<SearchPage>`。B 在指定会话的已索引记录上查询。v1 默认对去首尾空白的非空查询做区分大小写的字面子串匹配，可按角色过滤。每条消息最多一个命中，按索引顺序返回。
 - 每个 `SearchHit` 包含 MessageRef、角色、含首个匹配的纯文本 excerpt，以及 excerpt 内高亮区间。区间使用 UTF-16、左闭右开、升序且互不重叠，可直接用 `excerpt.slice(start, end)`。UI 将文本作为文本节点渲染。
 - readMessages 和 search 的 limit 均为 1–100 的整数。返回的 nextCursor 为不透明字符串或 null，绑定操作、会话与修订，搜索游标额外绑定查询和角色。参数不匹配或游标损坏返回 INVALID_INPUT，修订过期返回 STALE_CURSOR。零命中返回空 hits 与 null 游标。未知会话返回 NOT_FOUND。响应的 messageCount 表示当时已收录的消息总数。
-- 面板点击目录、收藏或命中项时调用 `NavigationService.locate(target, signal?)`。C 核对活跃会话和仓库记录，再调用 A 的 reveal。跨会话、未收录、尚未渲染分别返回 CONVERSATION_CHANGED、NOT_FOUND、NOT_RENDERED。UI 可以让用户发起补全，再用原目标重试。
+- 面板点击目录、收藏或命中项时调用 `NavigationService.locate(target, signal?)`。导航服务核对活跃会话和仓库记录，再调用 A 的 reveal。跨会话、未收录、尚未渲染分别返回 CONVERSATION_CHANGED、NOT_FOUND、NOT_RENDERED。UI 可以让用户发起补全，再用原目标重试。
 
 ## 历史补全
 
-`NavigationService.backfill({conversationId, maxSteps}, signal)` 返回 `AsyncIterable<IndexStatus>`。maxSteps 为 1–100 的整数，同一标签页和会话同时只能运行一次。C 先读已知索引，然后按需交替执行一次 readOlder 与一次 applySnapshot。每步均检查取消和路由。
+`NavigationService.backfill({conversationId, maxSteps}, signal)` 返回 `AsyncIterable<IndexStatus>`。maxSteps 为 1–100 的整数，同一标签页和会话同时只能运行一次。导航服务先读已知索引，然后按需交替执行一次 readOlder 与一次 applySnapshot。每步均检查取消和路由。
 
 | phase | 交付条件 |
 | --- | --- |
@@ -87,7 +87,7 @@
 
 ## 组合入口
 
-四个工作分支交付下列具名导出，由主控在 M2 接线。面板始终接收已绑定会话与可取消的生命周期。
+主控在 M2 接线时使用下列契约。M0 预留的仓库、导航和适配器组合入口可转接到[各模块实际开发目录](FILE_OWNERSHIP.md)。面板始终接收已绑定会话与可取消的生命周期。
 
 | 文件 | 预期导出 |
 | --- | --- |
@@ -95,8 +95,23 @@
 | `src/data/client.ts` | `createRepositoryClient(): MessageRepository` |
 | `src/data/worker.ts` | `registerRepositoryHandlers(): void`，在 Worker 顶层调用一次 |
 | `src/services/index.ts` | `createSearchService(repository: MessageRepository): SearchService` 与 `createNavigationService(adapter: ChatGPTAdapter, repository: MessageRepository): NavigationService` |
-| `src/ui/panel.ts` | `mountPanel: MountPanel`，参数为 root、conversationId、PanelServices、signal |
+| `src/content/ui/panel/index.ts` | `mountPanel: MountPanel`，参数为 root、conversationId、PanelServices、signal |
 
 mountPanel 同步安装面板，异步数据和操作结果通过注入的端口返回。signal 中止时关闭订阅、解除事件绑定并清理该次挂载的内容。搜索或会话发生变化后丢弃旧请求的迟到结果。模块错误转为可见状态，提前中止的挂载直接结束。
 
-`TopicGroup` 与 `PromptTemplate` 在此阶段冻结记录形状和存储键。分组和模板的交互、读写 API 在相应里程碑由主控另行评审。
+## 目录、阅读位置、收藏与主题
+
+本轮分工由 A 提供可见消息和标题，B 提供索引、SearchService、收藏与主题数据，C 和 D 消费相同的阅读位置。D 的挂载入口位于 `src/content/ui/panel/index.ts`，具名导出 `mountPanel: MountPanel`。下列字段和新增方法均为可选，旧调用方可以继续使用 v1 的消息级操作。
+
+| 用途 | 共享数据或调用 | 交付语义 |
+| --- | --- | --- |
+| 目录与标题定位 | `ConversationMessage.headings`、`NavigationItem.headings`、`MessageRef.headingId` | A 按可见 Markdown 标题的文档顺序交付 `MessageHeading { id, level, text }`，B 将其投影给 UI。同名标题必须有不同的键，键稳定于该条消息内的重绘。缺省表示尚无标题信息，空数组表示已观察且无标题。缺省字段不能擦掉已有证据。 |
+| 当前阅读节点 | `navigation.watchReading(conversationId, signal)` | 冷流，交付初值及后续实际阅读位置的 `Result<MessageRef \| null>`。null 表示当前无可识别节点。可合并重复位置，换页、取消及关闭行为与 observe 一致。C、D 均从同一生产者取值。 |
+| 精确跳转 | `navigation.locate({ conversationId, messageId, headingId }, signal)` | A 的 reveal 与上层 locate 只有实际验证标题才可声明 `supportsHeadingTargets: true`。UI 只向声明该能力的提供者发送标题目标。原消息或标题已卸载时返回 NOT_RENDERED。点击成功不能代替阅读位置观测。 |
+| 搜索序号 | `SearchHit.ordinal` | B 可返回 SearchPage.revision 下从 1 开始的消息序号。缺省时，D 可用同一会话、同一修订 index.items 中的位置计算。摘要、高亮区间及结果顺序直接取自 SearchService。 |
+| 收藏视图 | `ConversationIndex.bookmarks`、`Bookmark.tags` | bookmarks 是该修订的完整收藏投影，含整条消息及每个独立标题的目标。旧 index 缺少该字段时只读取 items 中的 bookmark。NavigationItem.bookmark 专指整条消息。旧 Bookmark 缺少 tags 时按空数组读取。 |
+| 写收藏 | `repository.putBookmarkDetails(target, update, signal?)` | B 对目标原子 upsert。更新至少含 note 或 tags 之一，省略字段保留，首次创建默认空备注和空标签。标签去首尾空白、去空、按首次出现去重，空数组清空标签。旧 putBookmark 写备注时保留现有标签。 |
+| 删收藏 | `repository.removeBookmark(target, signal?)` | 实现 putBookmarkDetails 即承诺删除按完整目标匹配。删除一个标题保留同消息其他标题及整条消息的收藏。消费旧仓库时，标题收藏的增删功能不可用。 |
+| 主题视图与写入 | `ConversationIndex.topics`、`repository.renameTopic(id, topicId, title, signal?)`、`repository.reorderTopics(id, topicIds, expectedRevision, signal?)` | id 为会话 ID。组按数组顺序展示，消息计数、范围和组内目录取自同一修订的 items 与成员 ID。改名的标题须有非空文本，缺失组返回 NOT_FOUND。重排传入完整 ID 排列和 UI 所见修订，重复、遗漏或外来 ID 返回 INVALID_INPUT，过期修订返回 ORDER_CONFLICT。 |
+
+收藏及主题写调用均在事务提交后返回。主题写入的成功值为 IndexSummary，两者的变化均由 watchIndex 发布。重要结论、最终方案、待处理事项可作为收藏标签。缺少增强端口时 UI 仍可使用可用的 v1 能力，并能说明未提供的操作。旧库的消息级收藏在 B 的迁移或读取映射中保留，旧复合主键继续表示整条消息。
