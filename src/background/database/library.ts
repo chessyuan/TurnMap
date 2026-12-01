@@ -1,88 +1,33 @@
-import type { Bookmark, MessageRef, PromptTemplate, TopicGroup } from '../../shared';
+import type { MessageRef, PromptTemplate, TopicGroup } from '../../shared';
 import { Connection, conversation, outcome, touch } from './connection';
-import type { TaggedBookmark } from './records';
-import { get, request, requireFound, requireInput, scoped, validId } from './transaction';
+import { sameOrder, summary, type ConversationRow } from './records';
+import { DataError, get, request, requireFound, requireInput, scoped, validId } from './transaction';
 
-const same = (left: readonly string[], right: readonly string[]) =>
-  left.length === right.length && left.every((id, index) => id === right[index]);
-
-function refKey(target: MessageRef) {
-  requireInput(validId(target.conversationId) && validId(target.messageId), 'Invalid bookmark target.');
-  return [target.conversationId, target.messageId];
+function displayOrder(ids: string[], saved?: readonly string[]): string[] {
+  if (!saved?.length) return ids;
+  const remaining = new Set(ids);
+  const ordered: string[] = [];
+  for (const id of saved) {
+    if (remaining.delete(id)) ordered.push(id);
+  }
+  return [...ordered, ...remaining];
 }
 
-export function bookmarkView(mark: Bookmark): Bookmark {
-  const { conversationId, messageId, note, createdAt, updatedAt } = mark;
-  return { conversationId, messageId, note, createdAt, updatedAt };
+async function topicOrder(tx: IDBTransaction, row: ConversationRow): Promise<string[]> {
+  // v1/v2 listed groups in primary-key order. Membership arrays can be large.
+  const keys = await request(tx.objectStore('topicGroups').getAllKeys(scoped(row.conversationId)));
+  return displayOrder(keys.map(key => (key as [string, string])[1]), row.topicOrder);
+}
+
+export async function readTopics(tx: IDBTransaction, id: string, order?: readonly string[]): Promise<TopicGroup[]> {
+  const groups: TopicGroup[] = await request(tx.objectStore('topicGroups').getAll(scoped(id)));
+  if (!order?.length) return groups;
+  const byId = new Map(groups.map(group => [group.id, group]));
+  return displayOrder([...byId.keys()], order).map(topicId => byId.get(topicId)!);
 }
 
 export function library(io: Connection) {
-  const editBookmark = (target: MessageRef, change: { note: string } | { tags: readonly string[] },
-    create: boolean, signal?: AbortSignal) => io.write(target.conversationId, signal, async (tx) => {
-    const key = refKey(target), row = await conversation(tx, target.conversationId);
-    requireFound(await request(tx.objectStore('messages').getKey(key)));
-    const old = await get<TaggedBookmark>(tx, 'bookmarks', key);
-    if (!create) requireFound(old);
-    const note = 'note' in change ? change.note : old!.note;
-    requireInput(typeof note === 'string', 'Invalid bookmark note.');
-    const inputTags = 'tags' in change ? change.tags : old?.tags ?? [];
-    requireInput(Array.isArray(inputTags) && inputTags.every(validId), 'Invalid bookmark tags.');
-    const tags = [...new Set(inputTags.map((tag) => tag.trim()))].sort();
-    if (old && old.note === note && same(old.tags ?? [], tags)) return outcome({ ...old, tags });
-    const now = Math.max(Date.now(), old?.updatedAt ?? 0);
-    const value: TaggedBookmark = { conversationId: target.conversationId, messageId: target.messageId,
-      note, tags, createdAt: old?.createdAt ?? now, updatedAt: now };
-    tx.objectStore('bookmarks').put(value);
-    touch(tx, row);
-    return outcome(value, true);
-  });
-
-  const changeTag = (id: string, from: string, to: string | null, signal?: AbortSignal) => io.write(id, signal, async (tx) => {
-    requireInput(validId(from) && (to === null || validId(to)), 'Invalid tag.');
-    const row = await conversation(tx, id);
-    const source = from.trim(), destination = to?.trim();
-    if (source === destination) return outcome(0);
-    const store = tx.objectStore('bookmarks');
-    const marks: TaggedBookmark[] = await request(store.getAll(scoped(id)));
-    let changed = 0;
-    for (const mark of marks) {
-      if (!mark.tags?.includes(source)) continue;
-      const tags = new Set(mark.tags);
-      tags.delete(source);
-      if (destination) tags.add(destination);
-      store.put({ ...mark, tags: [...tags].sort(), updatedAt: Math.max(Date.now(), mark.updatedAt) });
-      changed++;
-    }
-    if (changed) touch(tx, row);
-    return outcome(changed, changed > 0);
-  });
-
   return {
-    listTags: (id: string, signal?: AbortSignal) => io.read(['bookmarks'], signal, async (tx) => {
-      requireInput(validId(id), 'Invalid conversation ID.');
-      const marks: TaggedBookmark[] = await request(tx.objectStore('bookmarks').getAll(scoped(id)));
-      const counts = new Map<string, number>();
-      for (const mark of marks) for (const tag of mark.tags ?? []) counts.set(tag, (counts.get(tag) ?? 0) + 1);
-      return [...counts.keys()].sort().map((tag) => ({ tag, bookmarkCount: counts.get(tag)! }));
-    }),
-    renameTag: (id: string, from: string, to: string, signal?: AbortSignal) => changeTag(id, from, to, signal),
-    removeTag: (id: string, tag: string, signal?: AbortSignal) => changeTag(id, tag, null, signal),
-    putBookmark: (target: MessageRef, note: string, signal?: AbortSignal) => editBookmark(target, { note }, true, signal),
-    updateBookmarkNote: (target: MessageRef, note: string, signal?: AbortSignal) => editBookmark(target, { note }, false, signal),
-    setBookmarkTags: (target: MessageRef, tags: readonly string[], signal?: AbortSignal) => editBookmark(target, { tags }, false, signal),
-    listBookmarks: (id: string, signal?: AbortSignal) => io.read(['bookmarks'], signal, async (tx) => {
-      requireInput(validId(id), 'Invalid conversation ID.');
-      const marks: TaggedBookmark[] = await request(tx.objectStore('bookmarks').getAll(scoped(id)));
-      return marks.map((mark) => ({ ...mark, tags: mark.tags ?? [] }));
-    }),
-    removeBookmark: (target: MessageRef, signal?: AbortSignal) => io.write(target.conversationId, signal, async (tx) => {
-      const key = refKey(target), store = tx.objectStore('bookmarks');
-      if (await request(store.getKey(key)) === undefined) return outcome(undefined);
-      const row = await conversation(tx, target.conversationId);
-      store.delete(key);
-      touch(tx, row);
-      return outcome(undefined, true);
-    }),
     createTopic: (id: string, topicId: string, title: string, signal?: AbortSignal) => io.write(id, signal, async (tx) => {
       requireInput(validId(topicId) && validId(title), 'Invalid topic.');
       const row = await conversation(tx, id);
@@ -92,6 +37,8 @@ export function library(io: Connection) {
         return outcome(old);
       }
       const topic: TopicGroup = { conversationId: id, id: topicId, title, messageIds: [] };
+      const order = await topicOrder(tx, row);
+      row.topicOrder = [...order, topicId];
       tx.objectStore('topicGroups').add(topic);
       touch(tx, row);
       return outcome(topic, true);
@@ -100,15 +47,32 @@ export function library(io: Connection) {
       requireInput(validId(topicId) && validId(title), 'Invalid topic.');
       const row = await conversation(tx, id);
       const old = requireFound(await get<TopicGroup>(tx, 'topicGroups', [id, topicId]));
-      if (old.title === title) return outcome(old);
-      const updated = { ...old, title };
-      tx.objectStore('topicGroups').put(updated);
+      const trimmed = title.trim();
+      if (old.title === trimmed) return outcome(summary(row));
+      tx.objectStore('topicGroups').put({ ...old, title: trimmed });
       touch(tx, row);
-      return outcome(updated, true);
+      return outcome(summary(row), true);
+    }),
+    reorderTopics: (id: string, topicIds: readonly string[], expectedRevision: number, signal?: AbortSignal) => io.write(id, signal, async (tx) => {
+      requireInput(Array.isArray(topicIds) && Number.isSafeInteger(expectedRevision) && expectedRevision >= 0,
+        'Invalid topic order or revision.');
+      const order = [...topicIds];
+      const requested = new Set(order);
+      requireInput(requested.size === order.length && order.every(validId), 'Invalid or duplicate topic IDs.');
+      const row = await conversation(tx, id);
+      if (row.revision !== expectedRevision) throw new DataError('ORDER_CONFLICT', 'The conversation revision has changed.');
+      const current = await topicOrder(tx, row);
+      requireInput(order.length === current.length && current.every(topicId => requested.has(topicId)),
+        'Topic order must contain every topic in this conversation exactly once.');
+      if (sameOrder(current, order)) return outcome(summary(row));
+      row.topicOrder = order;
+      touch(tx, row);
+      return outcome(summary(row), true);
     }),
     setMessageTopics: (target: MessageRef, topicIds: readonly string[], signal?: AbortSignal) =>
       io.write(target.conversationId, signal, async (tx) => {
-        const key = refKey(target);
+        requireInput(validId(target.messageId), 'Invalid message ID.');
+        const key = [target.conversationId, target.messageId];
         requireInput(Array.isArray(topicIds) && topicIds.every(validId), 'Invalid topic IDs.');
         const row = await conversation(tx, target.conversationId);
         requireFound(await request(tx.objectStore('messages').getKey(key)));
@@ -129,14 +93,16 @@ export function library(io: Connection) {
         if (changed) touch(tx, row);
         return outcome(undefined, changed);
       }),
-    listTopics: (id: string, signal?: AbortSignal) => io.read(['topicGroups'], signal, async (tx): Promise<TopicGroup[]> => {
+    listTopics: (id: string, signal?: AbortSignal) => io.read(['conversations', 'topicGroups'], signal, async (tx) => {
       requireInput(validId(id), 'Invalid conversation ID.');
-      return request(tx.objectStore('topicGroups').getAll(scoped(id)));
+      const row = await get<ConversationRow>(tx, 'conversations', id);
+      return readTopics(tx, id, row?.topicOrder);
     }),
     deleteTopic: (id: string, topicId: string, signal?: AbortSignal) => io.write(id, signal, async (tx) => {
       requireInput(validId(topicId), 'Invalid topic ID.');
       const row = await conversation(tx, id), key = [id, topicId];
       if (await request(tx.objectStore('topicGroups').getKey(key)) === undefined) return outcome(undefined);
+      if (row.topicOrder) row.topicOrder = row.topicOrder.filter(existing => existing !== topicId);
       tx.objectStore('topicGroups').delete(key);
       touch(tx, row);
       return outcome(undefined, true);

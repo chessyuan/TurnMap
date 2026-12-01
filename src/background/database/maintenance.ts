@@ -83,6 +83,7 @@ export function maintenance(io: Connection, analyze: typeof buildDocument) {
         tx.objectStore('tombstones').put({ conversationId: id, messageId, deletedAt: asOf });
         if (!old) return;
         for (const store of ['messages', 'searchDocuments', 'observations', 'bookmarks']) tx.objectStore(store).delete(key);
+        tx.objectStore('headingBookmarks').delete(scoped(id, messageId));
         counts[old.indexState]--;
         removed.add(messageId);
       }));
@@ -159,7 +160,7 @@ export function maintenance(io: Connection, analyze: typeof buildDocument) {
       remove(id, authoritativeIds, asOf, true, signal),
     deleteConversation: (id: string, signal?: AbortSignal) => io.write(id, signal, async (tx) => {
       const exists = await request(tx.objectStore('conversations').getKey(id));
-      for (const store of ['messages', 'bookmarks', 'topicGroups', 'searchDocuments', 'observations', 'tombstones', 'conversationTemplates']) {
+      for (const store of ['messages', 'bookmarks', 'headingBookmarks', 'topicGroups', 'searchDocuments', 'observations', 'tombstones', 'conversationTemplates']) {
         tx.objectStore(store).delete(scoped(id));
       }
       tx.objectStore('indexMetadata').delete(id);

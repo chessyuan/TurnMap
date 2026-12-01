@@ -1,13 +1,14 @@
 import type { ConversationIndex, ConversationSnapshot, MessagePageRequest, MessageRef, MessageRepository, Result, SearchService } from '../../shared';
 import { buildDocument } from '../../shared/indexing/document';
+import { bookmarks, bookmarkStores, readBookmarks } from './bookmarks';
 import { Connection, conversation, pageCursor, pageOffset } from './connection';
-import { bookmarkView, library } from './library';
+import { library, readTopics } from './library';
 import { maintenance } from './maintenance';
-import { publicMessage, summary, type ConversationRow, type StoredMessage, type TaggedBookmark } from './records';
+import { publicMessage, summary, type ConversationRow, type StoredMessage } from './records';
 import { searches } from './search';
 import { openDatabase } from './schema';
 import { ingest } from './snapshots';
-import { aborted, failure, get, request, requireFound, requireInput, scoped, validId } from './transaction';
+import { aborted, failure, get, requireFound, requireInput, validId } from './transaction';
 
 export { openDatabase, DATA_VERSION } from './schema';
 
@@ -15,19 +16,23 @@ export { openDatabase, DATA_VERSION } from './schema';
 export function createDataService(db: IDBDatabase, analyze = buildDocument) {
   const io = new Connection(db);
   const projection = (id: string, signal?: AbortSignal) =>
-    io.read(['conversations', 'messages', 'bookmarks'], signal, async (tx) => {
+    io.read(['conversations', 'messages', ...bookmarkStores, 'topicGroups'], signal, async (tx) => {
       requireInput(validId(id), 'Invalid conversation ID.');
       const row = await get<ConversationRow>(tx, 'conversations', id);
       if (!row) return null;
-      const bookmarks: TaggedBookmark[] = await request(tx.objectStore('bookmarks').getAll(scoped(id)));
-      const marks = new Map(bookmarks.map((mark) => [mark.messageId, bookmarkView(mark)]));
-      const items = await Promise.all(row.messageIds.map(async (messageId) => {
+      const [marks, topics] = await Promise.all([
+        readBookmarks(tx, id), readTopics(tx, id, row.topicOrder),
+      ]);
+      const wholeMessageMarks = new Map(marks.filter(mark => mark.headingId === undefined).map(mark => [mark.messageId, mark]));
+      const items = await Promise.all(row.messageIds.map(async messageId => {
         const msg = requireFound(await get<StoredMessage>(tx, 'messages', [id, messageId]));
         const normalized = msg.text.trim().replace(/\s+/gu, ' ');
         const preview = Array.from(normalized.slice(0, 241)).slice(0, 120).join('');
-        return { conversationId: id, messageId, role: msg.role, preview, bookmark: marks.get(messageId) ?? null };
+        return { conversationId: id, messageId, role: msg.role, preview,
+          bookmark: wholeMessageMarks.get(messageId) ?? null, ...(msg.headings === undefined ? {} : { headings: msg.headings }) };
       }));
-      return { epoch: row.epoch, index: { ...summary(row), metadata: { conversationId: id, url: row.url, title: row.title }, items } };
+      return { epoch: row.epoch, index: { ...summary(row), metadata: { conversationId: id, url: row.url, title: row.title },
+        items, bookmarks: marks, topics } };
     });
   const getIndex: MessageRepository['getIndex'] = async (id, signal) => {
     const result = await projection(id, signal);
@@ -67,7 +72,7 @@ export function createDataService(db: IDBDatabase, analyze = buildDocument) {
   const applySnapshot = (snapshot: ConversationSnapshot, signal?: AbortSignal) =>
     io.write(snapshot?.metadata?.conversationId, signal, (tx) => ingest(tx, snapshot));
   const service = {
-    ...library(io), ...indexing, ...searches(io), applySnapshot,
+    ...bookmarks(io), ...library(io), ...indexing, ...searches(io), applySnapshot,
     async ingestAndIndex(snapshot: ConversationSnapshot, signal?: AbortSignal) {
       const applied = await applySnapshot(snapshot, signal);
       return applied.ok ? indexing.resumeIndex(applied.value.conversationId, signal) : applied;

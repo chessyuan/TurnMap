@@ -84,9 +84,12 @@ describe('durable ingestion', () => {
     await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); });
     legacy.close();
     const { service, db } = await setup(factory);
-    expect(db.version).toBe(2);
+    expect(db.version).toBe(3);
     expect(value(await service.getCoverage(id))).toMatchObject({ loadedCount: 2, pendingCount: 2, indexedCount: 0, history: 'start-reached' });
     expect(value(await service.getIndex(id))?.items.map((i) => i.messageId)).toEqual(['z', 'a']);
+    expect(value(await service.getIndex(id))).toMatchObject({
+      bookmarks: [{ messageId: 'z', note: 'kept', tags: [] }], topics: [{ id: 't', messageIds: ['z'] }],
+    });
     expect(value(await service.listBookmarks(id))[0]).toMatchObject({ note: 'kept', tags: [] });
     expect(value(await service.listTopics(id))[0]?.messageIds).toEqual(['z']);
     expect(value(await service.listProfileTemplates())).toEqual([t]);

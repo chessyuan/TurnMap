@@ -4,8 +4,8 @@ import { titleKeys } from '../../shared/indexing/text';
 import { emptyCounts, type ConversationRow } from './records';
 import { DataError, failure, request, validId } from './transaction';
 
-export const DATA_VERSION = 2;
-export const stores = ['conversations', 'messages', 'bookmarks', 'topicGroups', 'promptTemplates',
+export const DATA_VERSION = 3;
+export const stores = ['conversations', 'messages', 'bookmarks', 'headingBookmarks', 'topicGroups', 'promptTemplates',
   'indexMetadata', 'searchDocuments', 'tombstones', 'observations', 'conversationTemplates'];
 
 function visit(store: IDBObjectStore, callback: (cursor: IDBCursorWithValue) => void): Promise<void> {
@@ -81,15 +81,20 @@ export async function openDatabase(factory?: Pick<IDBFactory, 'open'>): Promise<
         db.createObjectStore('topicGroups', { keyPath: ['conversationId', 'id'] });
         db.createObjectStore('promptTemplates', { keyPath: 'id' });
       }
-      tx.objectStore('messages').createIndex('byState', ['conversationId', 'indexState']);
-      tx.objectStore('conversations').createIndex('byTitle', 'titleKeys', { multiEntry: true });
-      db.createObjectStore('indexMetadata', { keyPath: 'conversationId' });
-      db.createObjectStore('tombstones', { keyPath: ['conversationId', 'messageId'] });
-      db.createObjectStore('observations', { keyPath: ['conversationId', 'messageId'] });
-      db.createObjectStore('conversationTemplates', { keyPath: ['conversationId', 'id'] });
-      const documents = db.createObjectStore('searchDocuments', { keyPath: ['conversationId', 'messageId'] });
-      documents.createIndex('byTerm', 'keys', { multiEntry: true });
-      documents.createIndex('byRole', ['conversationId', 'role']);
+      if (oldVersion < 2) {
+        tx.objectStore('messages').createIndex('byState', ['conversationId', 'indexState']);
+        tx.objectStore('conversations').createIndex('byTitle', 'titleKeys', { multiEntry: true });
+        db.createObjectStore('indexMetadata', { keyPath: 'conversationId' });
+        db.createObjectStore('tombstones', { keyPath: ['conversationId', 'messageId'] });
+        db.createObjectStore('observations', { keyPath: ['conversationId', 'messageId'] });
+        db.createObjectStore('conversationTemplates', { keyPath: ['conversationId', 'id'] });
+        const documents = db.createObjectStore('searchDocuments', { keyPath: ['conversationId', 'messageId'] });
+        documents.createIndex('byTerm', 'keys', { multiEntry: true });
+        documents.createIndex('byRole', ['conversationId', 'role']);
+      }
+      if (oldVersion < 3) {
+        db.createObjectStore('headingBookmarks', { keyPath: ['conversationId', 'messageId', 'headingId'] });
+      }
       if (oldVersion === 1) void migrateV1(tx).catch(() => { try { tx.abort(); } catch { /* already rolled back */ } });
     };
     const connection = request(opening).then((db) => {

@@ -6,8 +6,13 @@ export type StoredMessage = ConversationMessage & { observedAt: number; indexSta
   sourceFields?: SearchDocument['fields']; indexFields?: SearchDocument['fields'] };
 export type TaggedBookmark = Bookmark & { readonly tags: readonly string[] };
 
+export function sameOrder(left: readonly string[], right: readonly string[]) {
+  return left.length === right.length && left.every((id, index) => id === right[index]);
+}
+
 export interface ConversationRow extends ConversationMetadata {
   messageIds: MessageId[];
+  topicOrder?: string[];
   revision: number;
   epoch: string;
   historyStartReached: boolean;
@@ -43,6 +48,6 @@ export function coverage(row: ConversationRow, counts: Counts) {
 
 export type Coverage = ReturnType<typeof coverage>;
 
-export function publicMessage({ conversationId, messageId, role, text, state }: StoredMessage): ConversationMessage {
-  return { conversationId, messageId, role, text, state };
+export function publicMessage({ conversationId, messageId, role, text, state, headings }: StoredMessage): ConversationMessage {
+  return { conversationId, messageId, role, text, state, ...(headings === undefined ? {} : { headings }) };
 }
