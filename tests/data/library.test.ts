@@ -1,0 +1,51 @@
+import { expect, it } from 'vitest';
+import { message, setup, snapshot, value } from './helpers';
+
+it('isolates identical IDs and cascades deletion through postings, marks and topics', async () => {
+  const { service } = await setup();
+  const template = { id: 't', title: 'Prompt', body: 'write', createdAt: 1, updatedAt: 4 };
+  for (const id of ['A', 'B']) {
+    const m = message(id, 'shared', 'find ' + id);
+    value(await service.ingestAndIndex(snapshot(id, [m, message(id, 'keep', 'remains')])));
+    const mark = value(await service.putBookmark(m, 'memo'));
+    expect(value(await service.putBookmark(m, 'memo'))).toEqual(mark);
+    expect(value(await service.updateBookmarkNote(m, 'edit')).createdAt).toBe(mark.createdAt);
+    expect(value(await service.setBookmarkTags(m, [' work ', 'home', 'work'])).tags).toEqual(['home', 'work']);
+    value(await service.createTopic(id, 'x', 'first'));
+    value(await service.createTopic(id, 'y', 'second'));
+    value(await service.renameTopic(id, 'y', 'renamed'));
+    value(await service.setMessageTopics(m, ['x', 'y']));
+    value(await service.setMessageTopics(m, ['y']));
+    expect(await service.setMessageTopics(m, ['x', 'absent'])).toMatchObject({ error: { code: 'NOT_FOUND' } });
+    expect(value(await service.listTopics(id)).map((t) => t.messageIds)).toEqual([[], ['shared']]);
+    value(await service.putTemplate(id, { ...template, body: id }));
+  }
+  expect(value(await service.listTags('A'))).toEqual([{ tag: 'home', bookmarkCount: 1 }, { tag: 'work', bookmarkCount: 1 }]);
+  expect(value(await service.renameTag('A', 'work', 'home'))).toBe(1);
+  expect(value(await service.removeTag('A', 'home'))).toBe(1);
+  expect(value(await service.listTags('A'))).toEqual([]);
+  expect(value(await service.listTags('B'))).toHaveLength(2);
+  expect(value(await service.reconcileMessageIds('A', ['keep'], 10))).toBe(1);
+  expect(value(await service.deleteMessages('A', ['shared'], 10))).toBe(0);
+  value(await service.applySnapshot(snapshot('A', [message('A', 'shared', 'stale')], 4)));
+  expect(value(await service.getMessage({ conversationId: 'A', messageId: 'shared' }))).toBeNull();
+  expect(value(await service.searchFullText({ conversationId: 'A', text: 'find', limit: 5 })).hits).toEqual([]);
+  expect(value(await service.listBookmarks('A'))).toEqual([]);
+  expect(value(await service.listTopics('A')).every((t) => !t.messageIds.length)).toBe(true);
+  expect(value(await service.listTemplates('A'))[0]?.body).toBe('A');
+  value(await service.deleteConversation('A'));
+  expect(value(await service.getIndex('A'))).toBeNull();
+  expect(value(await service.listTemplates('A'))).toEqual([]);
+  expect(value(await service.listTopics('A'))).toEqual([]);
+  expect(value(await service.getCoverage('B')).indexedCount).toBe(2);
+  expect(value(await service.search({ conversationId: 'B', text: 'find', limit: 5 })).hits).toHaveLength(1);
+  expect(value(await service.listBookmarks('B'))[0]?.tags).toEqual(['home', 'work']);
+  expect(value(await service.listTemplates('B'))[0]?.body).toBe('B');
+  expect(value(await service.listTopics('B'))[1]?.messageIds).toEqual(['shared']);
+  value(await service.removeBookmark({ conversationId: 'B', messageId: 'shared' }));
+  value(await service.removeBookmark({ conversationId: 'B', messageId: 'shared' }));
+  value(await service.deleteTopic('B', 'x'));
+  value(await service.deleteTemplate('B', 't'));
+  expect(value(await service.listBookmarks('B'))).toEqual([]);
+  expect(value(await service.listTemplates('B'))).toEqual([]);
+});
