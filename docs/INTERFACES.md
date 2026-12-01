@@ -42,7 +42,7 @@
 | `ChatGPTAdapter.observe` | 会话 ID、signal → 快照结果流 | 先采集当前窗口，再合并连续 DOM 变化。只处理绑定会话的可识别消息。路由切换终止旧流。 |
 | `ChatGPTAdapter.readOlder` | 会话 ID、signal → 一个 HistoryStep | 每次最多尝试加载一个更早窗口。返回 snapshot 或 stalled。单次等待新 DOM 的上限为 5 秒。只有站点明确的开头标志或可核对的首条消息证据才允许标记 historyStartReached。单独出现 scrollTop 为零或超时，均不足以确认开头。 |
 | `ChatGPTAdapter.reveal` | MessageRef、可选 signal → void | 只在当前会话中按稳定 ID 寻址，滚动后确认相同目标已进入可视滚动区域才返回成功，目标未渲染时返回 NOT_RENDERED。 |
-| `NavigationService.capture` | 会话 ID、signal → 长生命周期的完成结果 | C 顺序消费 observe，并等待 B 的 applySnapshot 完成。取消、换页或不可恢复的采集、写入错误会结束此调用。同页重复启动返回 BUSY。 |
+| `NavigationService.capture` | 会话 ID、signal → 长生命周期的完成结果 | 导航服务顺序消费 observe，并等待 B 的 applySnapshot 完成。取消、换页或不可恢复的采集、写入错误会结束此调用。同页重复启动返回 BUSY。 |
 
 首个非空窗口可用 `placement.kind = overlap` 建立顺序。后续窗口用共同消息 ID 对齐，已有消息的相对顺序须相容。不重叠的窗口须提供 `before` 或 `after` 及紧邻窗口的已知外部 anchorId。数据层无法确定插入位置时返回 ORDER_CONFLICT，整个事务保持原样。空窗口可更新元数据，窗口里未出现的消息和它的收藏继续保留。
 
@@ -64,14 +64,14 @@
 
 ## 搜索与定位
 
-- `SearchService.search(query, signal?) → Result<SearchPage>`。C 在指定会话的已提交消息上分页扫描。对去首尾空白的非空查询做区分大小写的字面子串匹配，可按角色过滤。每条消息最多一个命中，按索引顺序返回。
+- `SearchService.search(query, signal?) → Result<SearchPage>`。B 在指定会话的已索引记录上查询。v1 默认对去首尾空白的非空查询做区分大小写的字面子串匹配，可按角色过滤。每条消息最多一个命中，按索引顺序返回。
 - 每个 `SearchHit` 包含 MessageRef、角色、含首个匹配的纯文本 excerpt，以及 excerpt 内高亮区间。区间使用 UTF-16、左闭右开、升序且互不重叠，可直接用 `excerpt.slice(start, end)`。UI 将文本作为文本节点渲染。
 - readMessages 和 search 的 limit 均为 1–100 的整数。返回的 nextCursor 为不透明字符串或 null，绑定操作、会话与修订，搜索游标额外绑定查询和角色。参数不匹配或游标损坏返回 INVALID_INPUT，修订过期返回 STALE_CURSOR。零命中返回空 hits 与 null 游标。未知会话返回 NOT_FOUND。响应的 messageCount 表示当时已收录的消息总数。
-- 面板点击目录、收藏或命中项时调用 `NavigationService.locate(target, signal?)`。C 核对活跃会话和仓库记录，再调用 A 的 reveal。跨会话、未收录、尚未渲染分别返回 CONVERSATION_CHANGED、NOT_FOUND、NOT_RENDERED。UI 可以让用户发起补全，再用原目标重试。
+- 面板点击目录、收藏或命中项时调用 `NavigationService.locate(target, signal?)`。导航服务核对活跃会话和仓库记录，再调用 A 的 reveal。跨会话、未收录、尚未渲染分别返回 CONVERSATION_CHANGED、NOT_FOUND、NOT_RENDERED。UI 可以让用户发起补全，再用原目标重试。
 
 ## 历史补全
 
-`NavigationService.backfill({conversationId, maxSteps}, signal)` 返回 `AsyncIterable<IndexStatus>`。maxSteps 为 1–100 的整数，同一标签页和会话同时只能运行一次。C 先读已知索引，然后按需交替执行一次 readOlder 与一次 applySnapshot。每步均检查取消和路由。
+`NavigationService.backfill({conversationId, maxSteps}, signal)` 返回 `AsyncIterable<IndexStatus>`。maxSteps 为 1–100 的整数，同一标签页和会话同时只能运行一次。导航服务先读已知索引，然后按需交替执行一次 readOlder 与一次 applySnapshot。每步均检查取消和路由。
 
 | phase | 交付条件 |
 | --- | --- |
@@ -87,7 +87,7 @@
 
 ## 组合入口
 
-四个工作分支交付下列具名导出，由主控在 M2 接线。面板始终接收已绑定会话与可取消的生命周期。
+主控在 M2 接线时使用下列契约。M0 预留的仓库、导航和适配器组合入口可转接到[各模块实际开发目录](FILE_OWNERSHIP.md)。面板始终接收已绑定会话与可取消的生命周期。
 
 | 文件 | 预期导出 |
 | --- | --- |
