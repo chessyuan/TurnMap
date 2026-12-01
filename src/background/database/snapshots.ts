@@ -1,10 +1,25 @@
-import type { ConversationSnapshot } from '../../shared';
+import type { ConversationSnapshot, MessageHeading } from '../../shared';
 import { titleKeys } from '../../shared/indexing/text';
 import { outcome, touch } from './connection';
 import { emptyCounts, summary, type ConversationRow, type Counts, type StoredMessage } from './records';
 import { DataError, get, requireFound, requireInput, validId } from './transaction';
 
 const conflict = () => new DataError('ORDER_CONFLICT', 'The observed window cannot be placed reliably.');
+
+function validateHeadings(headings: readonly MessageHeading[]) {
+  requireInput(Array.isArray(headings), 'Invalid message headings.');
+  const ids = new Set<string>();
+  for (const heading of headings) {
+    requireInput(heading && validId(heading.id) && !ids.has(heading.id) && Number.isInteger(heading.level) &&
+      heading.level >= 1 && heading.level <= 6 && typeof heading.text === 'string', 'Invalid or duplicate heading.');
+    ids.add(heading.id);
+  }
+}
+
+function sameHeadings(left: readonly MessageHeading[] | undefined, right: readonly MessageHeading[]) {
+  return left?.length === right.length && right.every(({ id, level, text }, i) =>
+    id === left[i]!.id && level === left[i]!.level && text === left[i]!.text);
+}
 
 function mergeOrder(old: string[], incoming: string[], placement: ConversationSnapshot['placement']) {
   if (!incoming.length) return old;
@@ -48,12 +63,13 @@ export async function ingest(tx: IDBTransaction, snapshot: ConversationSnapshot)
     requireInput(m && typeof m === 'object' && m.conversationId === id && validId(m.messageId) && !unique.has(m.messageId) &&
       ['user', 'assistant'].includes(m.role) && ['final', 'streaming', 'unknown'].includes(m.state) &&
       typeof m.text === 'string', 'Invalid or duplicate message in window.');
+    if (m.headings !== undefined) validateHeadings(m.headings);
     unique.add(m.messageId);
   }
   const previous = await get<ConversationRow>(tx, 'conversations', id);
   const row: ConversationRow = previous ?? { conversationId: id, title: metadata.title, url: metadata.url,
     titleObservedAt: metadata.title === null ? -1 : observedAt, urlObservedAt: observedAt, epoch: crypto.randomUUID(),
-    revision: 0, historyStartReached: false, messageIds: [], titleKeys: titleKeys(id, metadata.title) };
+    revision: 0, historyStartReached: false, messageIds: [], topicOrder: [], titleKeys: titleKeys(id, metadata.title) };
   const counts = previous ? requireFound(await get<Counts>(tx, 'indexMetadata', id)) : emptyCounts(id);
   let changed = !previous, countsChanged = !previous;
   const confirmed = row.authoritative && row.authoritative.at >= observedAt ? new Set(row.authoritative.ids) : undefined;
@@ -68,15 +84,19 @@ export async function ingest(tx: IDBTransaction, snapshot: ConversationSnapshot)
     if (tombstone) tx.objectStore('tombstones').delete(key);
     const watermark = Math.max(old?.observedAt ?? -1, seen?.observedAt ?? -1);
     if (old && (watermark > observedAt || (old.state === 'final' && m.state === 'streaming'))) return m.messageId;
-    if (old && old.role === m.role && old.text === m.text && old.state === m.state) {
+    const sameMessage = old && old.role === m.role && old.text === m.text && old.state === m.state;
+    if (sameMessage && (m.headings === undefined || sameHeadings(old.headings, m.headings))) {
       if (observedAt > watermark) tx.objectStore('observations').put({ conversationId: id, messageId: m.messageId, observedAt });
       return m.messageId;
     }
-    if (old && observedAt === watermark && !(m.state === 'final' && old.state !== 'final')) return m.messageId;
+    const firstOutline = sameMessage && old.headings === undefined && m.headings !== undefined;
+    if (old && observedAt === watermark && !firstOutline && !(m.state === 'final' && old.state !== 'final')) return m.messageId;
     const contentChanged = !old || old.text !== m.text || old.role !== m.role;
     const indexState = contentChanged ? 'pending' : old.indexState;
+    const headings = m.headings ?? old?.headings;
     tx.objectStore('messages').put({ conversationId: id, messageId: m.messageId, role: m.role, text: m.text, state: m.state,
-      observedAt, indexState, ...(old?.sourceFields && m.text === old.text ? { sourceFields: old.sourceFields } : {}),
+      observedAt, indexState, ...(headings === undefined ? {} : { headings }),
+      ...(old?.sourceFields && m.text === old.text ? { sourceFields: old.sourceFields } : {}),
       ...(!contentChanged && old.indexFields ? { indexFields: old.indexFields } : {}) });
     if (contentChanged) {
       if (old) counts[old.indexState]--;

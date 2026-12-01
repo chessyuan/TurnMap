@@ -57,6 +57,6 @@ it('reports a blocked schema upgrade and succeeds after the old connection is re
   expect(await openDatabase(factory)).toMatchObject({ error: { code: 'STORAGE_BLOCKED' } });
   old.close();
   const upgraded = value(await openDatabase(factory));
-  expect(upgraded.version).toBe(2);
+  expect(upgraded.version).toBe(3);
   upgraded.close();
 });

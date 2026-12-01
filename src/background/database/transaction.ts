@@ -38,9 +38,10 @@ export function get<T>(tx: IDBTransaction, store: string, key: IDBValidKey): Pro
   return request(tx.objectStore(store).get(key));
 }
 
-export function scoped(conversationId: string): IDBKeyRange {
-  // Every second component is a string; array keys sort after strings.
-  return IDBKeyRange.bound([conversationId], [conversationId, []]);
+export function scoped(conversationId: string, messageId?: string): IDBKeyRange {
+  // The next key component is a string; array keys sort after strings.
+  const prefix = messageId === undefined ? [conversationId] : [conversationId, messageId];
+  return IDBKeyRange.bound(prefix, [...prefix, []]);
 }
 
 export async function transact<T>(db: IDBDatabase, stores: string[], mode: IDBTransactionMode,

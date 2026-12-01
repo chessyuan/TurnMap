@@ -54,7 +54,8 @@ export function searches(io: Connection) {
     if (!found.ok) return found;
     const { conversationId, revision, messageCount, historyStartReached, hits, nextCursor } = found.value;
     return { ok: true, value: { conversationId, revision, messageCount, historyStartReached, nextCursor,
-      hits: hits.map(({ messageId, role, excerpt, ranges }) => ({ conversationId, messageId, role, excerpt, ranges })) } };
+      hits: hits.map(({ messageId, role, excerpt, ranges, messageNumber }) =>
+        ({ conversationId, messageId, role, excerpt, ranges, ordinal: messageNumber })) } };
   };
   return {
     search,

@@ -1,9 +1,15 @@
 import { createDataService, openDatabase } from '../../src/background/database';
-import type { Result } from '../../src/shared';
+import type { ConversationMessage, ConversationSnapshot, Result } from '../../src/shared';
+import { seedLegacyV2 } from './legacy-v2';
 
 function unwrap<T>(r: Result<T>) {
   if (!r.ok) throw new Error(r.error.code);
   return r.value;
+}
+
+async function deleteFixture(name: string) {
+  const remove = indexedDB.deleteDatabase(name);
+  await new Promise<void>((resolve, reject) => { remove.onsuccess = () => resolve(); remove.onerror = () => reject(remove.error); });
 }
 
 export async function runNativeChecks() {
@@ -50,7 +56,69 @@ export async function runNativeChecks() {
   } finally {
     data?.close();
     connection?.close();
-    const remove = indexedDB.deleteDatabase(name);
-    await new Promise<void>((resolve, reject) => { remove.onsuccess = () => resolve(); remove.onerror = () => reject(remove.error); });
+    await deleteFixture(name);
+  }
+}
+
+export async function runNativePanelChecks() {
+  const name = 'turnmap-panel-storage-qa-' + crypto.randomUUID();
+  const open = async () => createDataService(unwrap(await openDatabase({ open: (_, v) => indexedDB.open(name, v) })));
+  const id = 'legacy', other = 'other';
+  const target = { conversationId: id, messageId: 'reply' };
+  const first = { ...target, headingId: 'h-1' }, second = { ...target, headingId: 'h-2' };
+  const observed = (conversationId: string): ConversationSnapshot => {
+    const msg: ConversationMessage = { conversationId, messageId: target.messageId, role: 'assistant', text: 'old', state: 'final',
+      headings: [{ id: first.headingId, level: 2, text: '小结' }, { id: second.headingId, level: 2, text: '小结' }] };
+    return { metadata: { conversationId, url: 'https://chatgpt.com/c/' + conversationId, title: null }, messages: [msg],
+      observedAt: 2, historyStartReached: true, placement: { kind: 'overlap' } };
+  };
+  const control = new AbortController();
+  let data: Awaited<ReturnType<typeof open>> | undefined;
+  let observer: typeof data;
+  try {
+    await seedLegacyV2(indexedDB, name);
+    data = await open();
+    observer = await open();
+    const migrated = unwrap(await data.getIndex(id));
+    const search = unwrap(await data.search({ conversationId: id, text: 'old', limit: 2 }));
+    unwrap(await data.applySnapshot(observed(id)));
+    unwrap(await data.applySnapshot(observed(other)));
+    unwrap(await data.putBookmarkDetails({ ...first, conversationId: other }, { note: 'other conversation', tags: ['other'] }));
+    unwrap(await data.createTopic(other, 'z', 'Other Z'));
+    const otherBefore = unwrap(await data.getIndex(other));
+
+    unwrap(await data.putBookmark(target, 'whole message'));
+    unwrap(await data.putBookmarkDetails(first, { note: 'first heading' }));
+    unwrap(await data.putBookmarkDetails(second, { tags: ['second'] }));
+    const edits = await Promise.all([
+      data.putBookmarkDetails(first, { tags: [' z ', '', 'a', 'z'] }),
+      observer.putBookmarkDetails(first, { note: 'first edited' }),
+      data.putBookmarkDetails(second, { note: 'second edited' }),
+    ]);
+    edits.forEach(unwrap);
+    const beforeDelete = unwrap(await data.getIndex(id));
+    const updates = observer.watchIndex(id, control.signal);
+    await updates.next();
+    const pending = updates.next();
+    const renamed = unwrap(await data.renameTopic(id, 'z', ' Last group '));
+    const published = (await pending).value;
+    await updates.return(undefined);
+    const secondRename = unwrap(await data.renameTopic(id, 'a', 'First group'));
+    const reordered = unwrap(await data.reorderTopics(id, ['z', 'a'], secondRename.revision));
+    const stale = await data.reorderTopics(id, ['a', 'z'], secondRename.revision);
+    unwrap(await data.removeBookmark(first));
+    const afterDelete = unwrap(await data.getIndex(id));
+    data.close();
+    observer.close();
+    data = await open();
+    const reopened = unwrap(await data.getIndex(id));
+    const otherReopened = unwrap(await data.getIndex(other));
+    return { migrated, search, beforeDelete, renamed, published, secondRename, reordered, stale, afterDelete,
+      reopened, otherBefore, otherReopened };
+  } finally {
+    control.abort();
+    observer?.close();
+    data?.close();
+    await deleteFixture(name);
   }
 }
