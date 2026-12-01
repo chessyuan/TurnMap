@@ -1,10 +1,18 @@
 import type { ConversationSnapshot, Result, TurnMapError } from '../../shared';
 
-type Item = Result<ConversationSnapshot>;
-type Start = (emit: (snapshot: ConversationSnapshot) => void, fail: (error: TurnMapError) => void) => () => void;
+type Start<T> = (emit: (value: T) => void, fail: (error: TurnMapError) => void) => () => void;
 
 /** Keep distinct windows during consumer backpressure. return() also releases a pending next(). */
-export function snapshotStream(start: Start): AsyncIterable<Item> {
+export function snapshotStream(start: Start<ConversationSnapshot>): AsyncIterable<Result<ConversationSnapshot>> {
+  return resultStream(start, (last, next) => {
+    if (next.messages.length !== last.messages.length || next.historyStartReached !== last.historyStartReached
+      || !next.messages.every((m, i) => m.messageId === last.messages[i]!.messageId)) return undefined;
+    return { ...next, placement: last.placement };
+  });
+}
+
+export function resultStream<T>(start: Start<T>, combine: (last: T, next: T) => T | undefined): AsyncIterable<Result<T>> {
+  type Item = Result<T>;
   return {
     [Symbol.asyncIterator](): AsyncIterableIterator<Item> {
       const queue: Item[] = [];
@@ -16,11 +24,9 @@ export function snapshotStream(start: Start): AsyncIterable<Item> {
         const waiter = waiters.shift();
         if (waiter) { waiter({ done: false, value: item }); return; }
         const last = queue.at(-1);
-        if (item.ok && last?.ok && item.value.messages.length === last.value.messages.length
-          && item.value.historyStartReached === last.value.historyStartReached
-          && item.value.messages.every((m, i) => m.messageId === last.value.messages[i]!.messageId)) {
-          // The first delivery of a disjoint window must retain its original insertion anchor.
-          queue[queue.length - 1] = { ok: true, value: { ...item.value, placement: last.value.placement } };
+        const merged = item.ok && last?.ok ? combine(last.value, item.value) : undefined;
+        if (merged !== undefined) {
+          queue[queue.length - 1] = { ok: true, value: merged };
         } else queue.push(item);
       }
       function finish() {

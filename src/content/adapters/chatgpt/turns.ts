@@ -1,5 +1,6 @@
 import type { ConversationMessage, MessageRole } from '../../../shared';
 import { messageText } from '../../extraction/text';
+import { RenderedHeadings } from '../../extraction/headings';
 import { Visibility } from '../../extraction/visible';
 
 const author = '[data-message-author-role]';
@@ -10,6 +11,7 @@ const publicBody = '.markdown,.whitespace-pre-wrap,[data-message-content],[data-
 export interface RenderedMessage {
   message: ConversationMessage;
   element: Element;
+  headingTargets: ReadonlyMap<string, Element>;
   position: { index: number; list: Element } | null;
 }
 
@@ -106,15 +108,16 @@ export class TurnReader {
     return [...rows.values()];
   }
 
-  find(root: Element, messageId: string): Element | undefined {
+  find(root: Element, messageId: string, headingId?: string): Element | undefined {
     const visible = new Visibility();
     let found: RenderedMessage | undefined;
     for (const turn of unitsIn(root)) {
       for (const row of this.extract(turn, visible, messageId)) {
+        if (found && headingId !== undefined) return undefined;
         if (found?.message.state !== 'final' || row.message.state !== 'streaming') found = row;
       }
     }
-    return found?.element;
+    return headingId === undefined ? found?.element : found?.headingTargets.get(headingId);
   }
 
   private extract(turn: Element, visible: Visibility, targetId?: string): RenderedMessage[] {
@@ -144,15 +147,17 @@ export class TurnReader {
         if (source.matches(author) || !source.childElementCount) bodies.push(source);
         else bodies.push(...Array.from(source.children).filter((el) => el.matches('p,pre,blockquote,ul,ol,h1,h2,h3,h4,h5,h6')));
       }
-      const text = bodies.map((body) => messageText(body, visible)).filter(Boolean).join('\n');
+      const collector = new RenderedHeadings();
+      const text = bodies.map((body) => messageText(body, visible, collector.add)).filter(Boolean).join('\n');
       if (!text) continue;
+      const headings = collector.finish();
       const streaming = source.matches('[data-is-streaming="true"],[aria-busy="true"],.result-streaming')
         || Array.from(source.querySelectorAll('.result-streaming,[data-is-streaming="true"]')).some((node) => visible.allows(node));
       const final = source.matches('[data-is-streaming="false"],[data-message-status="finished"]');
       rows.push({
-        message: { conversationId: this.id, messageId: id, role, text,
+        message: { conversationId: this.id, messageId: id, role, text, headings: headings.descriptors,
           state: streaming ? 'streaming' : role === 'user' || final ? 'final' : 'unknown' },
-        element: source, position: sources.length === 1 ? listPosition(source) : null,
+        element: source, headingTargets: headings.targets, position: sources.length === 1 ? listPosition(source) : null,
       });
     }
     return rows;

@@ -1,5 +1,6 @@
 import type { ChatGPTAdapter } from '../../../shared';
 import { snapshotStream } from '../../observers/stream';
+import { readingStream } from '../../observers/reading';
 import { watchWindows } from '../../observers/windows';
 import { boundPage, currentPage, problem } from './page';
 import { readEarlierWindow, revealMessage } from './scroll';
@@ -19,6 +20,8 @@ export function createChatGPTAdapter(doc: Document): ChatGPTAdapter {
   const { owners, activeReads } = state;
   const timestamp = () => (state.lastObserved = Math.max(Date.now(), state.lastObserved + 1));
   return {
+    supportsHeadingTargets: true,
+    watchReading(id, signal) { return readingStream(doc, id, owners, signal); },
     async currentConversation(signal) { return currentPage(doc, signal); },
     observe(id, signal) {
       return snapshotStream((emit, fail) => watchWindows(doc, id, owners, timestamp, signal, emit, fail));

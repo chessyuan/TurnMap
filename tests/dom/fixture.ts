@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, vi } from 'vitest';
+import type { Window as TestWindow } from 'happy-dom';
 import type { ConversationSnapshot, Result } from '../../src/shared';
 import { createChatGPTAdapter } from '../../src/content/adapters/chatgpt';
 
 const controllers = new Set<AbortController>();
 
 beforeEach(() => {
-  window.history.replaceState({}, '', '/c/example');
+  (window as unknown as TestWindow).happyDOM.setURL('https://chatgpt.com/c/example');
   document.head.innerHTML = '<title>Conversation</title>';
   document.body.innerHTML = '<main><div id="thread" role="feed"></div></main>';
 });

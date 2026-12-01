@@ -7,7 +7,7 @@
 - `currentConversation` 支持 `https://chatgpt.com/c/<id>` 和 `/g/<项目>/c/<id>`。新建会话获得稳定路由前返回 null。
 - `observe` 首次迭代时捕获当前窗口。MutationObserver 批量处理变化，仅重读变脏的消息正文。稳定 ID 相同的编辑更新同一条记录。消费者较慢时保留经过的不同窗口，同一待交付窗口的连续编辑可合并。
 - [captureToRepository](../../extraction/capture.ts) 接收适配器、仓库、会话 ID、AbortSignal 和进度回调。它按顺序等待 `MessageRepository.applySnapshot`，提交成功后将仓库返回的 `IndexSummary` 交给回调，数据层错误会终止订阅。调用方可直接使用其中的 revision、messageCount 和 historyStartReached 展示已提交进度。
-- C 可以先启动 captureToRepository 并等待首批确认，再按自身步数预算调用 `readOlder`。每次通过实际滚动容器向前加载，观察器在滚动前就位，最迟 5 秒返回一批快照或 stalled。已挂载的长窗口可先移到其已采集的头部。不同标签页独立，同一文档和会话的并行翻页返回 BUSY。
+- 导航服务可以先启动 captureToRepository 并等待首批确认，再按自身步数预算调用 `readOlder`。每次通过实际滚动容器向前加载，观察器在滚动前就位，最迟 5 秒返回一批快照或 stalled。已挂载的长窗口可先移到其已采集的头部。不同标签页独立，同一文档和会话的并行翻页返回 BUSY。
 - 看到更早窗口时先冻结普通消息值，随后卸载的节点不会影响已排队的批次。优先用共有 ID 对齐窗口。无重叠时要求 DOM 变更记录中的紧邻节点或同一列表的相邻 ARIA 全局位置。缺少证据返回 ORDER_CONFLICT。
 - 开头证据可以是语义列表首项的 `aria-posinset=1` 配合有效 `aria-setsize`、指向当前首条消息的明确 ID，或紧邻首个消息容器的可见起始标记。滚动偏移为零、窗口序号和加载超时都不足以确认开头。
 - `reveal` 按会话和消息 ID 查找，滚动后重新解析目标，检查其与窗口及裁剪容器的交集。路由变化、中止、消费方提前结束及存储失败都会清理对应任务的观察器、监听和定时器。
@@ -18,6 +18,14 @@
 
 [可见文本](../../extraction/text.ts) 保留 H1–H6 层级、代码块内容及缩进，并以占位文本表示附件或图片。调用 [extractMarkdownHeadings](../../extraction/headings.ts) 可从投影文本得到标题、层级和 UTF-16 起始偏移。文本遍历在接触后代文本前剪除隐藏、系统、工具、推理、编辑草稿及界面控件。附件仅使用可见标签或可访问名称。
 
+## 标题目标与阅读位置
+
+适配器使用共享 v1.1 契约。实际渲染的 H1–H6 按文档顺序进入 `ConversationMessage.headings`。每个标题键包含层级、可见标题、同层同名标题数量及其组内次序。相同结构重建、页面重载或插入不同标题都保留该键。重复组增删成员会使旧组的键失效，防止收藏悄然指向另一个同名标题。附件和代码块内的文字标题没有 DOM 标题目标。
+
+`supportsHeadingTargets` 为 true。携带 headingId 的 reveal 同时匹配会话、消息和标题。滚动后重新定位 DOM，并验证标题自身处于实际裁剪区域中。歧义、目标已卸载或视口无法验证时返回 NOT_RENDERED。
+
+[watchReading](../../observers/reading.ts) 是冷流。初值和后续结果均从布局取得。以滚动容器可见高度的四分之一处为参照线，选择覆盖该位置或距其最近的可见消息。若参照线已越过该消息内的某个已渲染标题，则返回所属章节的 headingId。无可见消息时返回 null。滚动和容器重绘按动画帧合并，重绘后重新使用当前节点，取消和换页均清理资源。
+
 ## 兼容边界
 
 | 页面情况 | 可观察行为 |
@@ -26,18 +34,17 @@
 | 节点在同一个同步任务中创建并销毁，从未形成可观察的渲染窗口 | 跳过。节点移除后只能用先前观察到的身份作锚点，不能重新验证其 CSS 可见性。 |
 | 路由先于 DOM 更新 | 旧订阅以 CONVERSATION_CHANGED 结束。同一文档已观察的旧节点和明确标示为其他会话的容器会被隔离。首次注入时，未标记来源且已残留的 DOM 无法独立核实归属。 |
 | 图片、附件、Canvas、封闭 Shadow Root、iframe | 可识别附件和图片只采集占位。覆盖范围限于顶层会话文档的公开 DOM。 |
+| 编辑使同层同名章节互换、且所有公开结构都相同 | 可区分的是新文档中的组内次序，页面缺乏证据还原编辑前的章节身份。 |
 
 ## 验证
 
-从本 Worktree 根目录运行以下命令。模块配置放在获配的 `tests/dom/` 内。Playwright 配置复用项目安全夹具，并包含两个基础扩展用例。
+从本 Worktree 根目录运行以下命令。发布基线 `f21e4bf` 的默认配置已经收集模块测试。模块也可用 `tests/dom/` 内的配置单独运行。Playwright 复用项目安全夹具。
 
 ```powershell
 npm ci
 npm run typecheck
 npm test
-npx vitest run --config tests/dom/vitest.config.ts
-npm run build
-npx playwright test --config tests/dom/playwright.config.ts
+npm run test:e2e
 ```
 
 模块浏览器用例把本分支的适配器打包并载入本地合成 ChatGPT 页面，验证真实滚动、几何定位和 SPA 切换。仓库交付测试使用类型兼容的测试接收端。登录站点及跨模块 IndexedDB 写入需要单独集成验收。

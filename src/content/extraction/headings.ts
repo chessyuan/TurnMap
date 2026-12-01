@@ -1,4 +1,31 @@
-import type { ConversationMessage } from '../../shared';
+import type { ConversationMessage, MessageHeading } from '../../shared';
+
+/** The element map stays in the adapter. Only the descriptors cross the shared port. */
+export class RenderedHeadings {
+  private readonly entries: { element: Element; level: MessageHeading['level']; text: string; key: string; occurrence: number }[] = [];
+  private readonly counts = new Map<string, number>();
+
+  add = (element: Element, level: MessageHeading['level'], label: string) => {
+    const text = label.trim().replace(/\s+/g, ' ');
+    if (!text) return;
+    const key = level + ':' + text;
+    const occurrence = (this.counts.get(key) ?? 0) + 1;
+    this.counts.set(key, occurrence);
+    this.entries.push({ element, level, text, key, occurrence });
+  };
+
+  finish() {
+    const descriptors: MessageHeading[] = [];
+    const targets = new Map<string, Element>();
+    for (const { element, level, text, key, occurrence } of this.entries) {
+      // Removing one duplicate invalidates the old group instead of moving a saved target to its sibling.
+      const id = 'h' + level + ':' + this.counts.get(key) + ':' + occurrence + ':' + text;
+      descriptors.push({ id, level, text });
+      targets.set(id, element);
+    }
+    return { descriptors, targets };
+  }
+}
 
 /** Headings in the adapter's text projection. Offsets address the original UTF-16 string. */
 export function extractMarkdownHeadings(text: ConversationMessage['text']) {
