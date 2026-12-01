@@ -1,7 +1,16 @@
+import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import type { Page } from '@playwright/test';
 import { expect, test } from '../support/extension';
+import type { MountPanel } from '../../src/shared';
+
+declare global {
+  interface Window {
+    TurnMapRailQA: { mountRail: MountPanel };
+    turnMapRailTestLifetime: AbortController;
+  }
+}
 
 let bundle: string;
 test.beforeAll(async () => {
@@ -276,4 +285,47 @@ test('keeps v1 message actions functional and cleans subscriptions without remov
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.locator('#rail-sibling')).toHaveCount(1);
   await expect.poll(() => page.evaluate(() => window.turnMapPanelTest.indices.readers)).toBe(0);
+});
+
+test.describe('compatibility with the rail module', () => {
+  const railEntry = resolve(process.env.TURNMAP_QA_RAIL_ROOT ?? '.', 'src/content/ui/rail/index.ts');
+  test.skip(!existsSync(railEntry), 'Use the integrated rail or set TURNMAP_QA_RAIL_ROOT to its Worktree.');
+
+  test('uses the same observed reading position and dark palette as C in one Shadow Root', async ({ page }) => {
+    const built = await build({ entryPoints: [railEntry], bundle: true, write: false, format: 'iife', globalName: 'TurnMapRailQA' });
+    await page.addScriptTag({ content: built.outputFiles[0]!.text });
+    await page.setViewportSize({ width: 320, height: 568 });
+    await page.evaluate(() => {
+      window.mountTurnMapTest('paired', 75);
+      document.documentElement.classList.add('dark');
+      const f = window.turnMapPanelTest;
+      window.turnMapRailTestLifetime = new AbortController();
+      window.TurnMapRailQA.mountRail(f.root, f.index.conversationId, f.services, window.turnMapRailTestLifetime.signal);
+    });
+    const rail = page.getByRole('listbox', { name: '提问导航' });
+    await expect(rail).toBeVisible();
+    const tickWindow = (await rail.boundingBox())!;
+    const launcher = (await button(page, '打开对话导航').boundingBox())!;
+    expect(launcher.y).toBeGreaterThanOrEqual(tickWindow.y + tickWindow.height);
+    const colors = await page.evaluate(() => ['.tm-panel-layer', '.tm-rail-layer'].map(selector => {
+      const style = getComputedStyle(window.turnMapPanelTest.root.querySelector(selector)!);
+      return [style.colorScheme, style.color];
+    }));
+    expect(colors[0]).toEqual(colors[1]);
+    expect(colors[0]?.[0]).toBe('dark');
+    await open(page);
+    await view(page, '目录');
+    await page.evaluate(() => window.turnMapPanelTest.reading.publish({ ok: true,
+      value: { conversationId: 'paired', messageId: 'a1', headingId: 'check' } }));
+    await expect(page.getByRole('tabpanel').locator('[aria-current="location"]')).toContainText('验收清单');
+    await expect(rail.getByRole('option', { name: /如何安排发布/ })).toHaveAttribute('aria-current', 'location');
+    await page.evaluate(() => window.turnMapPanelTest.lifetime.abort());
+    await expect(rail).toBeVisible();
+    await page.evaluate(() => {
+      const f = window.turnMapPanelTest;
+      f.reading.publish({ ok: true, value: { conversationId: 'paired', messageId: 'q2' } });
+    });
+    await expect(rail.getByRole('option', { name: /有哪些风险/ })).toHaveAttribute('aria-current', 'location');
+    await page.evaluate(() => window.turnMapRailTestLifetime.abort());
+  });
 });
