@@ -31,7 +31,7 @@ npm run test:e2e
 | C | 验证 10、100、500、1000 条消息的刻度渲染、可见窗口、预览与键盘跳转。滚动时核对实际阅读位置与高亮。 |
 | D | 注入 PanelServices，在 Shadow Root 验证键盘、焦点、空索引、过期结果、无匹配及错误提示。收藏等待提交，补全显示真实计数，路由切换或卸载后不再渲染旧数据。 |
 
-模块自己的测试目录见[文件所有权](FILE_OWNERSHIP.md)。Vitest 收集 tests 下的 `*.test.ts`，跳过 e2e 子目录。Playwright 收集 `*.spec.ts`、`*.e2e.ts` 及 e2e 子目录中的 `*.test.ts`。例如用 `npm test -- tests/ui-panel` 运行面板单测，用 `npm run test:e2e -- ui-panel` 运行面板浏览器用例。DOM 单测可以声明 `// @vitest-environment happy-dom`。
+模块自己的测试目录见[文件所有权](FILE_OWNERSHIP.md)。Vitest 收集 tests 下的 `*.test.ts`，跳过 e2e 子目录。dom、ui-panel、ui-rail 和基线 unit/ui 目录使用 happy-dom，其余目录使用 Node。Playwright 收集 `*.spec.ts`、`*.e2e.ts` 及 e2e 子目录中的 `*.test.ts`。例如用 `npm test -- tests/ui-panel` 运行面板单测，用 `npm run test:e2e -- ui-panel` 运行面板浏览器用例。
 
 ## M2 跨模块验收
 
