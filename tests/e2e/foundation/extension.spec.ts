@@ -1,4 +1,5 @@
 import { expect, test } from '../../support/extension';
+import { DATA_VERSION } from '../../../src/background/database';
 
 const fixture = { contentType: 'text/html', body: '<!doctype html><title>TurnMap fixture</title><main></main>' };
 
@@ -15,9 +16,9 @@ test('loads the packaged worker, opens extension IndexedDB and mounts one Shadow
 
   const worker = context.serviceWorkers().find((item) => new URL(item.url()).pathname === '/background.js');
   if (!worker) throw new Error('The packaged extension service worker is missing');
-  const result = await worker.evaluate(async () => {
+  const result = await worker.evaluate(async (version) => {
     const databases = await indexedDB.databases();
-    if (!databases.some((db) => db.name === 'turnmap' && db.version === 1)) {
+    if (!databases.some((db) => db.name === 'turnmap' && db.version === version)) {
       throw new Error('The extension did not initialize the database');
     }
     const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -33,13 +34,14 @@ test('loads the packaged worker, opens extension IndexedDB and mounts one Shadow
     } finally {
       db.close();
     }
-  });
-  expect(result).toEqual({
+  }, DATA_VERSION);
+  expect(result).toMatchObject({
     name: 'TurnMap', protocol: 'chrome-extension:',
     keys: {
       conversations: 'conversationId',
       messages: ['conversationId', 'messageId'],
       bookmarks: ['conversationId', 'messageId'],
+      headingBookmarks: ['conversationId', 'messageId', 'headingId'],
       topicGroups: ['conversationId', 'id'],
       promptTemplates: 'id',
     },

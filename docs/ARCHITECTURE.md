@@ -1,6 +1,6 @@
 # 总体架构
 
-TurnMap 把平台 DOM、持久数据、应用服务和界面分给四个所有者。主控维护类型契约和两个扩展入口。已运行的基础链路为 `manifest → content.js → runtime.sendMessage → background.js → IndexedDB → Shadow Root`。只有数据库真实打开后，内容脚本才挂载宿主。当前宿主为空，业务工作从路线图的 M1 开始。
+内容脚本在扩展 Worker 成功打开 IndexedDB 后，将刻度和导航抽屉挂载到同一个 Shadow Root。进入会话会启动 DOM 采集，切换会话会取消上一次的采集、定位和订阅。主控在两个扩展入口接入 A、B、C、D 的公开实现。
 
 ## 模块与数据流
 
@@ -10,7 +10,7 @@ flowchart LR
     N -->|reveal / readOlder| A
     C["C · 刻度与预览"] <-->|定位与阅读位置| N
     D["D · Shadow DOM 抽屉"] <-->|定位与阅读位置| N
-    N <-->|快照写入、分页读取| B["B · 仓库与搜索服务"]
+    N <-->|快照写入、按 ID 读取| B["内容脚本数据客户端"]
     C <-->|索引订阅| B
     D <-->|索引、搜索、收藏、主题| B
     B <-->|Chrome runtime 消息与端口| W["B · Worker 仓库"]
@@ -30,20 +30,21 @@ flowchart LR
 
 - Manifest V3 只向 `https://chatgpt.com/*` 顶层页面的隔离世界注入脚本。在整个来源加载，便于处理 SPA 从首页进入会话。会话适配以稳定的 `/c/<id>` 为入口。扩展无需额外 API 权限。
 - 内容脚本中直接使用 IndexedDB 会落到宿主页面的存储语境。TurnMap 把数据库放在扩展 Service Worker，消息只在本扩展内部流动。文本留在当前浏览器 profile，搜索范围限定到指定会话。[Chrome 存储与来源](https://developer.chrome.com/docs/extensions/develop/concepts/storage-and-cookies)
-- 一次性读写使用 `runtime.sendMessage`，索引订阅使用 `runtime.connect`。跨边界只传 JSON 可表示的数据。B 在边界校验来源和载荷，将逻辑上的 `Result<void>` 成功值编码为 `null`，在客户端还原。DOM 节点、AbortSignal、异步迭代器及 IDB 句柄均留在各自上下文。[Chrome 消息协议](https://developer.chrome.com/docs/extensions/develop/concepts/messaging)
+- 一次性读写使用 `runtime.sendMessage`，索引订阅使用 `runtime.connect`。Worker 检查内部消息的发送方、来源和请求格式，转调 B 的数据服务。客户端按请求 ID 转发取消，将传输用的 `null` 还原为无返回值的成功结果。索引端口重连后从数据库读取当前修订。[Chrome 消息协议](https://developer.chrome.com/docs/extensions/develop/concepts/messaging)
 - 主控在会话切换时先中止旧会话的控制器和订阅，再为新会话创建 capture、面板和监听。用户取消历史补全只终止该次运行。Worker 可在请求间重启，跨请求的一致性依赖已提交数据。
 
-## IndexedDB v1
+## 扩展 IndexedDB
 
 | Object store | 主键 | 内容与用途 |
 | --- | --- | --- |
 | `conversations` | `conversationId` | 元数据、已知消息的有序 ID、递增修订号及已到达开头的证据。 |
 | `messages` | `[conversationId, messageId]` | 消息正文、角色、流状态及最近有效观测时间。 |
 | `bookmarks` | `[conversationId, messageId]` | 每条消息最多一条收藏，含备注和时间。 |
+| `headingBookmarks` | `[conversationId, messageId, headingId]` | 同一回答可以分别收藏多个标题。标题与消息收藏均支持备注和标签。 |
 | `topicGroups` | `[conversationId, id]` | 会话内的主题组，M1 用于主题抽屉。 |
 | `promptTemplates` | `id` | 当前扩展 profile 的提示词模板，供后续里程碑使用。 |
 
-数据库名为 `turnmap`。基础版创建上述五个空 store。B 负责以后向前迁移及保留旧数据。快照合并或收藏更新涉及的记录和会话修订号在同一事务提交。订阅通知在提交后发送。第一个版本使用会话内有序 ID 生成索引，正文按需分页，避免让 UI 通过整段会话文本来构建目录。
+数据库名为 `turnmap`。v2 增加本地搜索索引、进度及恢复所需的记录，v3 增加独立的标题收藏。快照、收藏和主题的变更与会话修订号一起提交，索引订阅在提交后更新。抽屉从同一投影读取有序消息、标题、收藏和主题，正文按需分页。[数据层与迁移](../src/background/database/README.md)
 
 ## 构建与验证
 

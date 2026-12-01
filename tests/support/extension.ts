@@ -2,6 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { test as base, type BrowserContext } from '@playwright/test';
 import { CHROMIUM_SAFETY_ARGUMENT } from './chromium';
+import { reloadBuiltExtension } from './reload-extension';
 
 // One reusable profile per worktree and worker slot, including across test runs.
 export const test = base.extend<object, { extensionContext: BrowserContext }>({
@@ -20,6 +21,7 @@ export const test = base.extend<object, { extensionContext: BrowserContext }>({
     });
     try {
       await context.route(/^https?:\/\//, (route) => route.abort());
+      await reloadBuiltExtension(context);
       await use(context);
     } finally {
       await context.close();

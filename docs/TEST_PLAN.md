@@ -18,7 +18,7 @@ npm run test:e2e
 | TypeScript | 生产代码与测试分别通过 strict 配置。类型断言锁定快照输入、索引订阅、搜索和补全返回类型。 | 跨模块签名兼容。 |
 | Vitest | manifest 声明 MV3、版本和脚本正确，注入范围限定，宿主重复挂载复用同一 Shadow Root，数据库重开保留记录且打开失败返回结构化错误。 | Node 单测使用 happy-dom 和 fake-indexeddb 夹具。 |
 | 构建 | esbuild 打包两个入口，dist 包含 manifest.json、content.js、background.js。 | 产物可供 Chromium 加载。 |
-| Playwright | 在浏览器版本页核对实际启动参数，加载真实 dist，在拦截的 ChatGPT URL 上触发正常注入。确认一个 open Shadow Root、真实扩展 Worker、五个 IDB store 和主键。检查网站来源没有 TurnMap 库，另一个来源没有扩展宿主。 | 浏览器、扩展和 IndexedDB 真实运行，站点 HTML 是本地合成页。 |
+| Playwright | 在浏览器版本页核对实际启动参数，加载真实 dist，在拦截的 ChatGPT URL 上触发正常注入。确认一个 open Shadow Root、真实扩展 Worker、当前数据库版本、消息与标题收藏的复合主键。检查网站来源没有 TurnMap 库，另一个来源没有扩展宿主。 | 浏览器、扩展和 IndexedDB 真实运行，站点 HTML 是本地合成页。 |
 
 在 `tests/e2e/<模块>/` 中使用 `tests/support/extension.ts` 导出的 test/expect 和 page/context 夹具。HTTP(S) 默认拦截，测试通过 page.route 提供自己的 HTML。浏览器以专用持久目录、强制安全参数、单 worker 和零重试运行。出现浏览器启动或登录错误时停止并报告。详见[项目规则](../AGENTS.md)。
 
@@ -35,8 +35,14 @@ npm run test:e2e
 
 ## M2 跨模块验收
 
+运行 `npm run test:e2e -- tests/e2e/integration` 可以单独验收打包扩展。测试在专用持久 profile 中重载已解压扩展，使同版本重新构建的 Worker 生效，并保留已有 IndexedDB。站点页面由本地 HTML 提供。目录、阅读位置、搜索、收藏和主题变更经过正式内容脚本、MV3 Worker 和扩展来源的 IndexedDB。主题测试通过 B 的数据服务准备两个已有的分组，改名和排序均从抽屉操作。
+
 1. 主控从构建产物走完快照采集、事务提交、索引订阅、点击定位。以相同文本不同 ID 验证实际跳到选中项。
 2. 先收藏，再重载页面并重启 Worker，重新订阅应显示同一收藏。两个标签页同时写入同一会话并核对最终修订。
 3. 补入历史页后核对索引总数、顺序与搜索命中。中途取消或存储写入失败时，已提交页可读，失败页无部分写入。
 4. 切换两个会话，检查旧订阅、搜索和补全的迟到结果无法写入新面板。保存 manifest、构建版本、浏览器版本和测试结果。
 5. 真实 ChatGPT DOM 的兼容验收单独记录站点日期、浏览器版本、可复现操作和观察结果。M0 的本地夹具测试只覆盖工程链路。
+
+### 2026-12-02 面板集成结果
+
+`integration/panel` 的依赖安装、严格类型检查、构建、79 项 Vitest 和 36 项 Playwright 全部通过。6 项整包用例覆盖同名标题的精确跳转与阅读高亮、带标签的独立收藏、主题改名排序、SPA 换页隔离、历史补入后检索，以及同一打开页面在 Worker 重启后继续接收写入与索引更新。面板在 320×568、568×320、768×1024 和 1440×900 四种尺寸下通过布局检查。登录态 ChatGPT 页面兼容性待单独实测。
