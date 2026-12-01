@@ -1,0 +1,176 @@
+import type { ConversationMessage, MessageRole } from '../../../shared';
+import { messageText } from '../../extraction/text';
+import { Visibility } from '../../extraction/visible';
+
+const author = '[data-message-author-role]';
+const roleMarker = '[data-turn],[data-chatgpt-search-unit-key]';
+const unit = '[data-testid^="conversation-turn-"],' + roleMarker + ',' + author;
+const publicBody = '.markdown,.whitespace-pre-wrap,[data-message-content],[data-testid="message-content"]';
+
+export interface RenderedMessage {
+  message: ConversationMessage;
+  element: Element;
+  position: { index: number; list: Element } | null;
+}
+
+export function unitsIn(root: Element): Element[] {
+  if (root.matches(unit)) return [root];
+  return Array.from(root.querySelectorAll(unit)).filter((el) => {
+    const parent = el.parentElement?.closest(unit);
+    return !parent || !root.contains(parent);
+  });
+}
+
+function outerUnit(el: Element): Element | null {
+  let owner = el.closest(unit);
+  while (owner) {
+    const parent = owner.parentElement?.closest(unit);
+    if (!parent) break;
+    owner = parent;
+  }
+  return owner;
+}
+
+function roleOf(el: Element): MessageRole | null {
+  const role = el.getAttribute('data-message-author-role') ?? el.getAttribute('data-turn')
+    ?? el.getAttribute('data-chatgpt-search-unit-key')?.split(':').at(-1);
+  return role === 'assistant' || role === 'user' ? role : null;
+}
+
+function stableId(source: Element, turn: Element, single: boolean, visible: Visibility): string | null {
+  const attr = 'data-message-id';
+  const own = source.closest('[' + attr + ']');
+  if (own && turn.contains(own)) {
+    const id = own.getAttribute(attr)?.trim();
+    if (id && (own === source || single)) return id;
+  }
+  const ids = new Set<string>();
+  for (const el of source.querySelectorAll('[' + attr + ']')) {
+    const nested = el.closest(author);
+    if (!visible.allows(el) || (nested && nested !== source)) continue;
+    const id = el.getAttribute(attr)?.trim();
+    if (id) ids.add(id);
+  }
+  if (!ids.size) {
+    const marker = source.getAttribute('data-chatgpt-search-message-ids')
+      ?? (single ? turn.getAttribute('data-chatgpt-search-message-ids') : null);
+    if (marker && /^[\w-]+$/.test(marker.trim())) return marker.trim();
+  }
+  return ids.size === 1 ? [...ids][0]! : null;
+}
+
+function listPosition(source: Element): RenderedMessage['position'] {
+  const item = source.closest('[aria-posinset]');
+  const list = item?.parentElement?.closest('[role="feed"],[role="list"],ol,ul');
+  if (!list || !item?.matches('article,li,[role="listitem"],[role="article"]')) return null;
+  const pos = Number(item.getAttribute('aria-posinset'));
+  const size = Number(item.getAttribute('aria-setsize'));
+  return Number.isSafeInteger(pos) && pos > 0 && (size === -1 || Number.isSafeInteger(size) && size >= pos) ? { index: pos, list } : null;
+}
+
+/** Remember a node's previous route until its public message identity changes. */
+export type NodeOwners = WeakMap<Element, { conversationId: string; messageId: string }>;
+
+export class TurnReader {
+  private cache = new WeakMap<Element, RenderedMessage[]>();
+
+  constructor(private readonly id: string, private readonly owners: NodeOwners) {}
+
+  invalidate(records: readonly MutationRecord[]): void {
+    for (const record of records) {
+      const el = record.target.nodeType === 1 ? record.target as Element : record.target.parentElement;
+      if (!el) continue;
+      const owner = outerUnit(el);
+      if (owner) this.cache.delete(owner);
+      else if (record.type === 'attributes' || el.closest('style')) this.cache = new WeakMap();
+      for (const node of record.addedNodes) {
+        if (node.nodeType === 1) for (const turn of unitsIn(node as Element)) this.cache.delete(turn);
+      }
+    }
+  }
+
+  read(root: Element, visible: Visibility): RenderedMessage[] {
+    const rows = new Map<string, RenderedMessage>();
+    for (const turn of unitsIn(root)) {
+      let entries = this.cache.get(turn);
+      if (!entries) {
+        entries = this.extract(turn, visible);
+        this.cache.set(turn, entries);
+      }
+      for (const row of entries) {
+        const prior = rows.get(row.message.messageId);
+        if (prior?.message.state === 'final' && row.message.state === 'streaming') continue;
+        rows.set(row.message.messageId, row);
+      }
+    }
+    return [...rows.values()];
+  }
+
+  find(root: Element, messageId: string): Element | undefined {
+    const visible = new Visibility();
+    let found: RenderedMessage | undefined;
+    for (const turn of unitsIn(root)) {
+      for (const row of this.extract(turn, visible, messageId)) {
+        if (found?.message.state !== 'final' || row.message.state !== 'streaming') found = row;
+      }
+    }
+    return found?.element;
+  }
+
+  private extract(turn: Element, visible: Visibility, targetId?: string): RenderedMessage[] {
+    if (!visible.allows(turn)) return [];
+    const tagged = turn.closest('[data-conversation-id]')?.getAttribute('data-conversation-id');
+    if (tagged && tagged !== this.id) return [];
+    let sources = turn.matches(author) ? [turn] : Array.from(turn.querySelectorAll(author));
+    if (!sources.length) sources = turn.matches(roleMarker) ? [turn] : Array.from(turn.querySelectorAll(roleMarker));
+    const rows: RenderedMessage[] = [];
+    for (const source of sources) {
+      const role = roleOf(source);
+      const enclosingAuthor = source.parentElement?.closest(author);
+      if (!role || !visible.allows(source) || (enclosingAuthor && turn.contains(enclosingAuthor))) continue;
+      const id = stableId(source, turn, sources.length === 1, visible);
+      if (!id || (targetId !== undefined && targetId !== id)) continue;
+      const prior = this.owners.get(source);
+      if (prior?.messageId === id && prior.conversationId !== this.id) continue;
+      this.owners.set(source, { conversationId: this.id, messageId: id });
+      // A role-only turn may also contain product controls. Require a recognizable message body.
+      const bodyMarkers = publicBody + ',[data-testid^="file-attachment"],[data-testid="attachment"],[data-attachment-name],[data-testid="attachment-pill"]';
+      const bodies = source.matches(publicBody) ? [source]
+        : Array.from(source.querySelectorAll(bodyMarkers)).filter((el) => {
+          const parent = el.parentElement?.closest(publicBody);
+          return (!parent || !source.contains(parent)) && (!el.closest(author) || el.closest(author) === source);
+        });
+      if (!bodies.length) {
+        if (source.matches(author) || !source.childElementCount) bodies.push(source);
+        else bodies.push(...Array.from(source.children).filter((el) => el.matches('p,pre,blockquote,ul,ol,h1,h2,h3,h4,h5,h6')));
+      }
+      const text = bodies.map((body) => messageText(body, visible)).filter(Boolean).join('\n');
+      if (!text) continue;
+      const streaming = source.matches('[data-is-streaming="true"],[aria-busy="true"],.result-streaming')
+        || Array.from(source.querySelectorAll('.result-streaming,[data-is-streaming="true"]')).some((node) => visible.allows(node));
+      const final = source.matches('[data-is-streaming="false"],[data-message-status="finished"]');
+      rows.push({
+        message: { conversationId: this.id, messageId: id, role, text,
+          state: streaming ? 'streaming' : role === 'user' || final ? 'final' : 'unknown' },
+        element: source, position: sources.length === 1 ? listPosition(source) : null,
+      });
+    }
+    return rows;
+  }
+}
+
+export function atStart(root: Element, first: RenderedMessage | undefined, visible: Visibility): boolean {
+  if (!first || root.closest('[aria-busy="true"]') || first.element.closest('[aria-busy="true"]')) return false;
+  const declaredFirst = root.getAttribute('data-first-message-id');
+  if (declaredFirst) return declaredFirst === first.message.messageId;
+  if (first.position?.index === 1) return true;
+  for (const marker of root.querySelectorAll('[data-testid="conversation-start"],[data-first-message-id]')) {
+    if (!visible.allows(marker) || marker.closest(unit + ',' + publicBody)) continue;
+    const conversation = marker.closest('[data-conversation-id]')?.getAttribute('data-conversation-id');
+    if (conversation && conversation !== first.message.conversationId) continue;
+    const declared = marker.getAttribute('data-first-message-id');
+    if (declared) { if (declared === first.message.messageId) return true; continue; }
+    if (marker.nextElementSibling === outerUnit(first.element)) return true;
+  }
+  return false;
+}
