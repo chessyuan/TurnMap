@@ -3,7 +3,7 @@ import { watchWindows } from '../../observers/windows';
 import { boundPage, conversationRoot, problem } from './page';
 import { TurnReader, type NodeOwners } from './turns';
 
-function scrollContainer(doc: Document, start: Element): Element {
+export function scrollContainer(doc: Document, start: Element): Element {
   for (let el: Element | null = start; el; el = el.parentElement) {
     const style = doc.defaultView?.getComputedStyle(el);
     const overflow = style?.overflowY || style?.overflow;
@@ -12,7 +12,7 @@ function scrollContainer(doc: Document, start: Element): Element {
   return doc.scrollingElement ?? doc.documentElement;
 }
 
-function withinViewport(doc: Document, element: Element): boolean {
+export function visibleBounds(doc: Document, element: Element) {
   const view = doc.defaultView!;
   const rect = element.getBoundingClientRect();
   let top = Math.max(0, rect.top), bottom = Math.min(view.innerHeight, rect.bottom);
@@ -26,17 +26,20 @@ function withinViewport(doc: Document, element: Element): boolean {
     if (clipY) { top = Math.max(top, box.top); bottom = Math.min(bottom, box.bottom); }
     if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.right); }
   }
-  return bottom > top && right > left;
+  return bottom > top && right > left ? { top, bottom, left, right } : null;
 }
 
 export async function revealMessage(doc: Document, target: MessageRef, owners: NodeOwners, signal?: AbortSignal): Promise<Result<void>> {
   const page = boundPage(doc, target?.conversationId, signal);
   if (!page.ok) return page;
   if (typeof target.messageId !== 'string' || !target.messageId.trim()) return { ok: false, error: problem('INVALID_INPUT') };
+  if (target.headingId !== undefined && (typeof target.headingId !== 'string' || !target.headingId.trim())) {
+    return { ok: false, error: problem('INVALID_INPUT') };
+  }
   if (!conversationRoot(doc)) return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
   const locate = () => {
     const root = conversationRoot(doc);
-    return root && new TurnReader(target.conversationId, owners).find(root, target.messageId);
+    return root && new TurnReader(target.conversationId, owners).find(root, target.messageId, target.headingId);
   };
   try {
     const initial = locate();
@@ -57,7 +60,7 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
     const active = boundPage(doc, target.conversationId, signal);
     if (!active.ok) return active;
     const verified = locate();
-    return verified && withinViewport(doc, verified)
+    return verified && visibleBounds(doc, verified)
       ? { ok: true, value: undefined } : { ok: false, error: problem('NOT_RENDERED') };
   } catch {
     return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };

@@ -11,7 +11,8 @@ function sameWindow(left: ConversationSnapshot, right: ConversationSnapshot): bo
     && left.historyStartReached === right.historyStartReached && left.messages.length === right.messages.length
     && left.messages.every((a, i) => {
       const b = right.messages[i]!;
-      return a === b || a.messageId === b.messageId && a.text === b.text && a.state === b.state && a.role === b.role;
+      return a === b || a.messageId === b.messageId && a.text === b.text && a.state === b.state && a.role === b.role
+        && a.headings?.length === b.headings?.length && (a.headings ?? []).every((h, j) => h.id === b.headings?.[j]?.id);
     });
 }
 
@@ -89,11 +90,22 @@ class WindowTracker {
 
 export function watchWindows(doc: Document, id: string, owners: NodeOwners, timestamp: () => number,
   signal: AbortSignal, emit: Emit, fail: (error: TurnMapError) => void): () => void {
+  const tracker = new WindowTracker(new TurnReader(id, owners), timestamp);
+  return watchConversationDom(doc, id, signal, (root, metadata, records) => {
+    if (!root) {
+      emit({ metadata, observedAt: timestamp(), messages: [], placement: { kind: 'overlap' }, historyStartReached: false }, []);
+    } else if (!tracker.update(root, metadata, records, emit)) return problem('ORDER_CONFLICT');
+  }, fail);
+}
+
+type DomChange = (root: Element | null, metadata: ConversationMetadata, records: readonly MutationRecord[]) => TurnMapError | void;
+
+export function watchConversationDom(doc: Document, id: string, signal: AbortSignal,
+  change: DomChange, fail: (error: TurnMapError) => void): () => void {
   const bound = boundPage(doc, id, signal);
   if (!bound.ok) { fail(bound.error); return () => {}; }
   const view = doc.defaultView;
   if (!view) { fail(problem('ADAPTER_UNAVAILABLE')); return () => {}; }
-  const tracker = new WindowTracker(new TurnReader(id, owners), timestamp);
   let stopped = false;
   let routeTimer: number | undefined;
   let mountTimer: number | undefined;
@@ -127,10 +139,10 @@ export function watchWindows(doc: Document, id: string, owners: NodeOwners, time
         if (mountTimer === undefined) mountTimer = view!.setTimeout(() => {
           stop(); fail(problem('ADAPTER_UNAVAILABLE'));
         }, 5_000);
-        if (initial) {
+        if (initial || lastRoot) {
           initial = false;
-          emit({ metadata: page.value, observedAt: timestamp(), messages: [], placement: { kind: 'overlap' },
-            historyStartReached: false }, []);
+          lastRoot = null;
+          change(null, page.value, records);
         }
         return;
       }
@@ -140,9 +152,8 @@ export function watchWindows(doc: Document, id: string, owners: NodeOwners, time
         || r.target.contains(root) || doc.head?.contains(r.target))) return;
       lastRoot = root;
       initial = false;
-      if (!tracker.update(root, page.value, records, (snapshot, rows) => { if (!stopped) emit(snapshot, rows); })) {
-        stop(); fail(problem('ORDER_CONFLICT'));
-      }
+      const error = change(root, page.value, records);
+      if (error) { stop(); fail(error); }
     } catch {
       stop(); fail(problem('ADAPTER_UNAVAILABLE'));
     }

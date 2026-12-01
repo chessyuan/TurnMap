@@ -1,4 +1,5 @@
 import { Visibility } from './visible';
+import type { MessageHeading } from '../../shared';
 
 const attachment = '[data-testid="attachment"],[data-testid^="file-attachment"],[data-attachment-name],[data-testid="attachment-pill"]';
 const controls = 'button,[role="button"],select,[role="status"],[role="menu"],[role="tooltip"]';
@@ -18,7 +19,8 @@ function literal(node: Node, visible: Visibility, root: Element): string {
 }
 
 /** Serialize only the public message body. Code whitespace and heading levels survive the text-only port. */
-export function messageText(body: Element, visible: Visibility): string {
+export function messageText(body: Element, visible: Visibility,
+  onHeading?: (element: Element, level: MessageHeading['level'], text: string) => void): string {
   const parts: string[] = [];
   function line() {
     if (parts.length && !parts.at(-1)?.endsWith('\n')) parts.push('\n');
@@ -72,10 +74,16 @@ export function messageText(body: Element, visible: Visibility): string {
     const heading = /^H([1-6])$/.exec(el.tagName);
     const block = Boolean(heading) || blocks.test(el.tagName);
     if (block) line();
+    const headingStart = parts.length;
     if (heading) parts.push('#'.repeat(Number(heading[1])) + ' ');
     const keepSpace = preserve || el.matches('.whitespace-pre-wrap,.whitespace-pre-line')
       || /^(pre|pre-wrap|break-spaces)$/.test(el.ownerDocument.defaultView?.getComputedStyle(el).whiteSpace ?? '');
     for (const child of el.childNodes) visit(child, keepSpace);
+    if (heading) {
+      const label = parts.slice(headingStart + 1).join('').trim();
+      if (label) onHeading?.(el, Number(heading[1]) as MessageHeading['level'], label);
+      else parts.length = headingStart;
+    }
     if (block) line();
   }
   visit(body);
