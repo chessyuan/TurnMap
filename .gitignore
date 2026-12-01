@@ -1,0 +1,7 @@
+node_modules/
+dist/
+.turnmap-test/
+test-results/
+playwright-report/
+coverage/
+*.tsbuildinfo

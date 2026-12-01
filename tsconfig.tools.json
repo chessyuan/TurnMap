@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "types": ["chrome", "node"],
+    "resolveJsonModule": true
+  },
+  "include": ["tests/**/*.ts", "*.config.ts"]
+}
