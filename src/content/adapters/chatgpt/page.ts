@@ -36,5 +36,7 @@ export function boundPage(doc: Document, id: string, signal?: AbortSignal): Resu
 }
 
 export function conversationRoot(doc: Document): Element | null {
-  return doc.querySelector('[data-thread-find-target="conversation"]') ?? doc.querySelector('main,[role="main"]');
+  const timeline = doc.querySelector('[data-app-action-timeline-scroll][role="region"]');
+  return timeline?.querySelector('[data-thread-find-target="conversation"]') ?? timeline ??
+    doc.querySelector('[data-thread-find-target="conversation"]') ?? doc.querySelector('main,[role="main"]');
 }

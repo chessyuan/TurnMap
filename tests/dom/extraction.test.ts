@@ -63,6 +63,22 @@ it('reads directly marked public paragraphs and rejects ambiguous multi-message 
   expect(snapshot.messages[0]?.text).toBe('Public paragraph');
 });
 
+it('indexes both sides of modern timeline turns with duplicate IDs on the rendered answer unit', async () => {
+  thread().innerHTML = Array.from({ length: 6 }, (_, i) => [
+    '<div data-turn-key="q' + i + '"><div data-chatgpt-search-unit-key="turn:0:user" data-chatgpt-search-message-ids="q' + i + '">',
+    '<div data-content-search-unit-key="turn:0:user"><div data-user-message-bubble="true">',
+    '<div class="whitespace-pre-wrap">Question ' + i + '</div></div></div></div>',
+    '<div data-content-search-unit-key="turn:1:assistant" data-chatgpt-search-unit-key="turn:1:assistant"',
+    ' data-chatgpt-search-message-ids="a' + i + ' a' + i + '"><div data-message-author-role="tool" data-message-id="private-' + i + '">tool</div>',
+    '<h4 class="sr-only">ChatGPT said</h4><div data-response-body><div><h2>Answer ' + i + '</h2><p>Details</p></div></div>',
+    '<button>Copy</button></div></div>',
+  ].join('')).join('');
+  const snapshot = await observe().next();
+  expect(ids(snapshot)).toEqual(Array.from({ length: 6 }, (_, i) => ['q' + i, 'a' + i]).flat());
+  expect(snapshot.messages.filter(m => m.role === 'assistant').map(m => m.text))
+    .toEqual(Array.from({ length: 6 }, (_, i) => '## Answer ' + i + '\nDetails'));
+});
+
 it('waits for a site message ID and distinguishes equal text with different IDs', async () => {
   const missing = turn('', 'same');
   missing.dataset.testid = 'conversation-turn-1';
@@ -71,6 +87,17 @@ it('waits for a site message ID and distinguishes equal text with different IDs'
   expect(ids(await stream.next())).toEqual(['b']);
   missing.firstElementChild!.setAttribute('data-message-id', 'a');
   expect(ids(await stream.next())).toEqual(['a', 'b']);
+});
+
+it('recognizes question and answer bodies when modern timeline attributes arrive after hydration', async () => {
+  thread().innerHTML = '<div data-chatgpt-search-unit-key="t:user" data-chatgpt-search-message-ids="q"><div><div>Prompt</div></div></div>' +
+    '<div data-content-search-unit-key="t:assistant" data-chatgpt-search-message-ids="a a"><div><div>Answer</div></div></div>';
+  const stream = observe();
+  expect(ids(await stream.next())).toEqual([]);
+  thread().querySelector('[data-chatgpt-search-unit-key] > div')!.setAttribute('data-user-message-bubble', 'true');
+  expect(ids(await stream.next())).toEqual(['q']);
+  thread().querySelector('[data-content-search-unit-key] > div')!.setAttribute('data-response-body', '');
+  expect(ids(await stream.next())).toEqual(['q', 'a']);
 });
 
 it('extracts heading levels and UTF-16 positions while ignoring fenced code', () => {
