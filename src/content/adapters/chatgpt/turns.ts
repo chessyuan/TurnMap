@@ -4,9 +4,9 @@ import { RenderedHeadings } from '../../extraction/headings';
 import { Visibility } from '../../extraction/visible';
 
 const author = '[data-message-author-role]';
-const roleMarker = '[data-turn],[data-chatgpt-search-unit-key]';
+const roleMarker = '[data-turn],[data-chatgpt-search-unit-key],[data-content-search-unit-key]';
 const unit = '[data-testid^="conversation-turn-"],' + roleMarker + ',' + author;
-const publicBody = '.markdown,.whitespace-pre-wrap,[data-message-content],[data-testid="message-content"]';
+const publicBody = '.markdown,.whitespace-pre-wrap,[data-message-content],[data-testid="message-content"],[data-response-body],[data-user-message-bubble="true"]';
 
 export interface RenderedMessage {
   message: ConversationMessage;
@@ -34,8 +34,8 @@ function outerUnit(el: Element): Element | null {
 }
 
 function roleOf(el: Element): MessageRole | null {
-  const role = el.getAttribute('data-message-author-role') ?? el.getAttribute('data-turn')
-    ?? el.getAttribute('data-chatgpt-search-unit-key')?.split(':').at(-1);
+  const key = el.getAttribute('data-chatgpt-search-unit-key') ?? el.getAttribute('data-content-search-unit-key');
+  const role = el.getAttribute('data-message-author-role') ?? el.getAttribute('data-turn') ?? key?.split(':').at(-1);
   return role === 'assistant' || role === 'user' ? role : null;
 }
 
@@ -56,7 +56,11 @@ function stableId(source: Element, turn: Element, single: boolean, visible: Visi
   if (!ids.size) {
     const marker = source.getAttribute('data-chatgpt-search-message-ids')
       ?? (single ? turn.getAttribute('data-chatgpt-search-message-ids') : null);
-    if (marker && /^[\w-]+$/.test(marker.trim())) return marker.trim();
+    // The rendered answer unit can repeat one message ID. Distinct IDs are ambiguous.
+    if (marker) {
+      const tokens = marker.trim().split(/\s+/u);
+      if (/^[\w-]+$/u.test(tokens[0]!) && tokens.every(token => token === tokens[0])) return tokens[0]!;
+    }
   }
   return ids.size === 1 ? [...ids][0]! : null;
 }
@@ -122,9 +126,11 @@ export class TurnReader {
 
   private extract(turn: Element, visible: Visibility, targetId?: string): RenderedMessage[] {
     if (!visible.allows(turn)) return [];
-    const tagged = turn.closest('[data-conversation-id]')?.getAttribute('data-conversation-id');
+    const tagged = turn.closest('[data-conversation-id]')?.getAttribute('data-conversation-id') ??
+      turn.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute('data-chatgpt-conversation-selection-target');
     if (tagged && tagged !== this.id) return [];
-    let sources = turn.matches(author) ? [turn] : Array.from(turn.querySelectorAll(author));
+    let sources = (turn.matches(author) ? [turn] : Array.from(turn.querySelectorAll(author)))
+      .filter(el => roleOf(el) !== null && visible.allows(el));
     if (!sources.length) sources = turn.matches(roleMarker) ? [turn] : Array.from(turn.querySelectorAll(roleMarker));
     const rows: RenderedMessage[] = [];
     for (const source of sources) {

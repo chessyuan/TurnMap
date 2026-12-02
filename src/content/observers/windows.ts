@@ -171,6 +171,8 @@ export function watchConversationDom(doc: Document, id: string, signal: AbortSig
       'aria-hidden', 'aria-busy', 'aria-label', 'aria-posinset', 'aria-setsize',
       'data-testid', 'data-state', 'data-role', 'data-turn', 'data-thread-find-target', 'data-conversation-id',
       'data-message-id', 'data-message-author-role', 'data-chatgpt-search-unit-key', 'data-chatgpt-search-message-ids',
+      'data-content-search-unit-key', 'data-response-body', 'data-user-message-bubble',
+      'data-app-action-timeline-scroll', 'data-chatgpt-conversation-selection-target',
       'data-message-content', 'data-message-content-type', 'data-message-channel', 'data-channel', 'data-message-status',
       'data-is-streaming', 'data-is-thinking', 'data-first-message-id', 'data-attachment-name', 'data-filename',
     ],

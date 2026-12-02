@@ -1,0 +1,221 @@
+import type { Window as TestWindow } from 'happy-dom';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createAccountHistory, parseHistoryTranscript } from '../../src/content/adapters/chatgpt/account-history';
+import { controller, value } from './fixture';
+
+function message(id: string, role: string, body: string, overrides: Record<string, unknown> = {}) {
+  return { id, author: { role }, content: { content_type: 'text', parts: [body] },
+    recipient: 'all', status: 'finished_successfully', ...overrides };
+}
+function tree(...rows: ReturnType<typeof message>[]) {
+  const mapping: Record<string, { id: string; parent: string | null; message: unknown }> = {
+    root: { id: 'root', parent: null, message: null },
+  };
+  let parent = 'root';
+  for (const row of rows) {
+    mapping[row.id] = { id: row.id, parent, message: row };
+    parent = row.id;
+  }
+  return { id: 'example', title: 'Example', mapping, current_node: parent };
+}
+const q = message('q', 'user', 'Question\nline 2');
+const a = message('a', 'assistant', '## Heading\n\n  answer');
+const malformed = { ok: false, error: { code: 'ADAPTER_UNAVAILABLE' } };
+const error = (code: string) => ({ ok: false, error: { code } });
+
+it('reads the selected branch in original order and preserves actual public wording', () => {
+  const raw = tree(message('s', 'system', 'private'), q, message('empty', 'assistant', ''),
+    message('call', 'assistant', 'secret call', { recipient: 'browser' }),
+    message('tool', 'tool', 'secret result'),
+    message('hidden', 'assistant', 'hidden', { metadata: { is_visually_hidden_from_conversation: true } }),
+    message('thought', 'assistant', 'thought', { channel: 'analysis' }),
+    message('recap', 'assistant', '', { content: { content_type: 'reasoning_recap', text: 'internal' } }), a);
+  raw.mapping.alternative = { id: 'alternative', parent: q.id, message: message('alternative', 'assistant', 'stale answer') };
+  const result = value(parseHistoryTranscript(raw, 'archive', 'example'));
+  expect(result).toEqual({
+    source: 'archive', metadata: { conversationId: 'example', title: 'Example', url: 'https://chatgpt.com/c/example' },
+    omittedParts: 0, messages: [
+      { conversationId: 'example', messageId: 'q', role: 'user', state: 'final', text: 'Question\nline 2' },
+      { conversationId: 'example', messageId: 'a', role: 'assistant', state: 'final', text: '## Heading\n\n  answer' },
+    ],
+  });
+});
+
+it('preserves multipart text, code, audio transcripts, attachment placeholders and streaming state', () => {
+  const prompt = message('q', 'user', '', {
+    metadata: { attachments: [{ id: 'file-123', name: 'diagram.png' }, { id: 'extra', name: 'table.csv' }] },
+    content: { content_type: 'multimodal_text', parts: [
+      'before', { content_type: 'image_asset_pointer', asset_pointer: 'file-service://file-123', name: 'diagram.png' },
+      { content_type: 'text', text: 'after' }, { content_type: 'audio_transcription', text: 'subtitle' },
+    ] },
+  });
+  const reply = message('a', 'assistant', '', { status: 'in_progress', content: { content_type: 'code', text: '  x();\n    y();' } });
+  const parsed = value(parseHistoryTranscript(tree(prompt, reply), 'account'));
+  expect(parsed.messages.map(row => [row.text, row.state])).toEqual([
+    ['before\n[图片：diagram.png]\nafter\nsubtitle\n[附件：table.csv]', 'final'], ['  x();\n    y();', 'streaming'],
+  ]);
+  expect(parsed.omittedParts).toBe(2);
+});
+
+it('rejects disconnected, foreign, cyclic and truncated data', () => {
+  const raw = tree(q, a);
+  expect(parseHistoryTranscript({ ...raw, conversation_id: 'wrong' }, 'account', 'example')).toMatchObject(error('CONVERSATION_CHANGED'));
+  expect(parseHistoryTranscript(raw, 'archive', 'other')).toMatchObject(error('CONVERSATION_CHANGED'));
+  expect(parseHistoryTranscript({ ...raw, current_node: 'missing' }, 'archive')).toMatchObject(malformed);
+  for (const parent of ['missing', 'a', 'paginated-root-previous', '__proto__']) {
+    expect(parseHistoryTranscript({ ...raw, mapping: { ...raw.mapping,
+      q: { ...raw.mapping.q, parent }, 'paginated-root-previous': { id: 'paginated-root-previous', parent: null, message: null },
+    } }, 'archive')).toMatchObject(malformed);
+  }
+  expect(parseHistoryTranscript({ ...raw, mapping: { ...raw.mapping, a: { ...raw.mapping.a, id: 'changed' } } }, 'archive')).toMatchObject(malformed);
+  expect(parseHistoryTranscript({ ...raw, mapping: { ...raw.mapping, a: { ...raw.mapping.a, message: { ...a, id: 'q' } } } }, 'archive')).toMatchObject(malformed);
+});
+
+it('distinguishes a tool-round preamble with a later answer from a missing or unknown visible body', () => {
+  for (const missing of [
+    tree(q, message('empty', 'assistant', ''), message('tool', 'tool', 'log')),
+    tree(q, message('empty', 'assistant', ''), message('next', 'user', 'another'), a),
+    tree(q, message('a', 'assistant', '', { content: { content_type: 'unrecognized', text: 'unverified' } })),
+    tree(q, message('a', 'assistant', '', { content: { content_type: 'multimodal_text', parts: [{ file: 'unknown' }] } })),
+    tree(message('q', 'user', '')), tree(message('tool', 'tool', 'record')),
+  ]) expect(parseHistoryTranscript(missing, 'archive')).toMatchObject(malformed);
+});
+
+const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
+const session = () => json({ accessToken: 'fixture-session', account: { id: 'fixture-workspace' } });
+const projectPath = '/backend-api/gizmos/snorlax/sidebar';
+const catalogPath = '/backend-api/conversations';
+function localServer(handle: (url: URL, init: RequestInit) => Response | Promise<Response>) {
+  const requests = vi.fn(async (input: string, init: RequestInit) => {
+    const url = new URL(input);
+    expect(url.origin).toBe('https://chatgpt.com');
+    expect(init).toMatchObject({ method: 'GET', mode: 'same-origin', credentials: 'same-origin', redirect: 'error', cache: 'no-store' });
+    const headers = new Headers(init.headers);
+    if (url.pathname === '/api/auth/session') {
+      expect(headers.has('Authorization')).toBe(false);
+      return session();
+    }
+    expect(headers.get('Authorization')).toBe('Bearer fixture-session');
+    expect(headers.get('ChatGPT-Account-ID')).toBe('fixture-workspace');
+    return handle(url, init);
+  });
+  vi.stubGlobal('fetch', requests);
+  return requests;
+}
+afterEach(() => vi.unstubAllGlobals());
+
+it('enumerates all active, archived and project pages without truncation and deduplicates by conversation ID', async () => {
+  const chats = Array.from({ length: 231 }, (_, i) => ({ id: 'c-' + i, title: 'Title ' + i }));
+  const activeOffsets: number[] = [];
+  const archivedOffsets: number[] = [];
+  localServer(url => {
+    const params = url.searchParams;
+    if (url.pathname === catalogPath) {
+      const offset = Number(params.get('offset'));
+      const archived = params.get('is_archived') === 'true';
+      const pool = archived ? [chats[0], { id: 'archived', title: 'Archive only' }] : chats;
+      (archived ? archivedOffsets : activeOffsets).push(offset);
+      return json({ offset, total: pool.length, items: pool.slice(offset, offset + 37) });
+    }
+    if (url.pathname === projectPath) return params.get('cursor') ? json({ items: [{ gizmo: { id: 'g-p-second' } }], cursor: null }) :
+      json({ items: [{ gizmo: { gizmo: { id: 'g-p-first' } } }], cursor: 'other projects' });
+    if (url.pathname.endsWith('/g-p-first/conversations')) return params.get('cursor') ?
+      json({ items: [{ id: 'project-only' }], cursor: null }) : json({ items: [chats[0]], cursor: 'older' });
+    if (url.pathname.endsWith('/g-p-second/conversations')) return json({ items: [{ id: 'project-only' }, { id: 'second-project' }], cursor: null });
+    throw new Error('unexpected path');
+  });
+  const list = value(await createAccountHistory().list(controller().signal));
+  expect(activeOffsets).toEqual([0,37,74,111,148,185,222]);
+  expect(archivedOffsets).toEqual([0]);
+  expect(list.map(chat => chat.conversationId)).toEqual([...chats.map(chat => chat.id), 'archived', 'project-only', 'second-project']);
+  expect(JSON.stringify(list)).not.toContain('fixture-session');
+});
+
+it('discards an unfinished catalog on stalled pagination or server failure', async () => {
+  const first = [{ id: 'first' }];
+  localServer(url => json({ offset: Number(url.searchParams.get('offset')), total: 2, items: first }));
+  expect(await createAccountHistory().list(controller().signal)).toMatchObject(error('STALE_CURSOR'));
+  localServer(url => url.pathname === catalogPath && url.searchParams.get('is_archived') === 'false' ?
+    json({ items: first, total: 1 }) : json({ error: 'SENSITIVE_SERVER_MESSAGE' }, 429));
+  const result = await createAccountHistory().list(controller().signal);
+  expect(result).toMatchObject(error('UNAVAILABLE'));
+  expect(JSON.stringify(result)).not.toContain('SENSITIVE_SERVER_MESSAGE');
+  localServer(url => url.pathname === catalogPath ? json({ items: [], total: 0 }) :
+    json({ items: [{ gizmo: { id: 'g-p-first' } }], cursor: 'repeated' }));
+  expect(await createAccountHistory().list(controller().signal)).toMatchObject(error('STALE_CURSOR'));
+});
+
+it('keeps credentials local, enforces origin and cancellation and fails on untrusted conversation IDs', async () => {
+  const handle = localServer(() => json(tree(q, a)));
+  const source = createAccountHistory();
+  const aborted = controller();
+  aborted.abort();
+  expect(await source.list(aborted.signal)).toMatchObject(error('ABORTED'));
+  expect(await source.read('../other', controller().signal)).toMatchObject(error('INVALID_INPUT'));
+  (window as unknown as TestWindow).happyDOM.setURL('https://example.org/c/example');
+  expect(await source.read('example', controller().signal)).toMatchObject(error('UNSUPPORTED_PAGE'));
+  expect(handle).not.toHaveBeenCalled();
+  (window as unknown as TestWindow).happyDOM.setURL('https://chatgpt.com/');
+  const response = value(await source.read('example', controller().signal));
+  expect(response.messages.map(m => m.messageId)).toEqual(['q', 'a']);
+  expect(handle.mock.calls.map(([address]) => new URL(address).pathname)).toEqual(['/api/auth/session', '/backend-api/conversation/example']);
+  expect(JSON.stringify(response)).not.toContain('fixture-session');
+});
+
+it('handles account login failures and in-flight cancellation without returning private response text', async () => {
+  for (const status of [401, 403]) {
+    const login = vi.fn(async () => json({ detail: 'private-site-error' }, status));
+    vi.stubGlobal('fetch', login);
+    const result = await createAccountHistory().read('example', controller().signal);
+    expect(result).toMatchObject(error('UNAVAILABLE'));
+    expect(JSON.stringify(result)).not.toContain('private-site-error');
+    expect(login).toHaveBeenCalledTimes(1);
+  }
+  const ctrl = controller();
+  let notifyStarted!: () => void;
+  const started = new Promise<void>(resolve => { notifyStarted = resolve; });
+  localServer((_url, init) => {
+    notifyStarted();
+    return new Promise((_resolve, reject) => init.signal!.addEventListener('abort', () => reject(new Error('stopped'))));
+  });
+  const pending = createAccountHistory().list(ctrl.signal);
+  await started;
+  ctrl.abort();
+  expect(await pending).toMatchObject(error('ABORTED'));
+});
+
+function historyPage(messages: ReturnType<typeof message>[], older: string | null, newer: boolean) {
+  return { conversation_id: 'example', title: 'Paginated', current_node: 'last', messages,
+    page_info: { has_previous_page: older !== null, has_next_page: newer, start_cursor: older } };
+}
+const last = message('last', 'assistant', 'Final');
+
+it('loads every page of a truncated conversation and verifies the tip before returning the combined branch', async () => {
+  const requests = localServer(url => {
+    if (url.pathname === '/backend-api/conversation/example') return json({ ...tree(q), current_node: 'paginated-root' });
+    if (url.pathname !== catalogPath + '/example') throw new Error('unexpected URL');
+    return json(url.searchParams.has('before') ? historyPage([q, a], null, true) : historyPage([a, last], 'earlier/?', false));
+  });
+  const result = value(await createAccountHistory().read('example', controller().signal));
+  expect(result.messages.map(row => row.messageId)).toEqual(['q', 'a', 'last']);
+  expect(requests.mock.calls.map(([url]) => new URL(url).searchParams.get('before'))).toEqual([null, null, null, 'earlier/?', null]);
+});
+
+it('refuses stale page boundaries, foreign detail records and unconfirmed cursor shapes', async () => {
+  const source = createAccountHistory();
+  localServer(() => json({ ...tree(q, a), id: 'unexpected' }));
+  expect(await source.read('example', controller().signal)).toMatchObject(error('CONVERSATION_CHANGED'));
+  localServer(url => url.pathname === '/backend-api/conversation/example' ? json({}, 404) :
+    json(url.searchParams.has('before') ? historyPage([last], 'older', true) : historyPage([last], 'older', false)));
+  expect(await source.read('example', controller().signal)).toMatchObject(error('STALE_CURSOR'));
+  let windows = 0;
+  localServer(url => {
+    if (url.pathname === '/backend-api/conversation/example') return json({}, 405);
+    if (url.searchParams.has('before')) return json(historyPage([q], null, true));
+    return json(historyPage(windows++ === 0 ? [last] : [message('edited', 'assistant', 'changed')], 'older', false));
+  });
+  expect(await source.read('example', controller().signal)).toMatchObject(error('STALE_CURSOR'));
+  localServer(url => url.pathname === '/backend-api/conversation/example' ? json({}, 404) :
+    json({ messages: [q, a], page_info: { has_previous_page: true, has_next_page: false } }));
+  expect(await source.read('example', controller().signal)).toMatchObject(malformed);
+});
