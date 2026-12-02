@@ -53,7 +53,9 @@ export interface HistoryTranscript {
 
 export interface ConversationHistorySource {
   list(signal: AbortSignal): Promise<Result<readonly ConversationMetadata[]>>;
-  read(conversationId: string, signal: AbortSignal): Promise<Result<HistoryTranscript>>;
+  read(conversationId: string, signal: AbortSignal, source?: HistoryTranscript['source']): Promise<Result<HistoryTranscript>>;
+  /** Imported files stay available in this options tab independently of the online catalog. */
+  listFiles?(): readonly ConversationMetadata[];
   /** User-selected, locally extracted ChatGPT conversation JSON files. */
   loadFiles?(files: readonly File[], signal: AbortSignal): Promise<Result<number>>;
 }
