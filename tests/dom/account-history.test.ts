@@ -168,6 +168,117 @@ it('discards an unfinished catalog on stalled pagination or server failure', asy
   expect(await createAccountHistory().list(controller().signal)).toMatchObject(error('STALE_CURSOR'));
 });
 
+it('finishes offset pagination across changing totals, overlaps and global totals on an empty archived page', async () => {
+  localServer(url => {
+    if (url.pathname === projectPath) return json({ items: [], cursor: null });
+    if (url.searchParams.get('is_archived') === 'true') return json({ items: [], offset: 0, total: 87 });
+    switch (url.searchParams.get('offset')) {
+      case '0': return json({ items: [{ id: 'first' }, { id: 'overlap' }], total: 93, has_more: true });
+      case '2': return json({ items: [{ id: 'overlap' }, { id: 'last' }], total: 91, has_more: false });
+      default: throw new Error('Unexpected offset');
+    }
+  });
+  const result = value(await createAccountHistory().list(controller().signal));
+  expect(result.map(row => row.conversationId)).toEqual(['first', 'overlap', 'last']);
+});
+
+it('follows next_cursor and numeric cursor for projects, including an empty intermediate page with a new cursor', async () => {
+  const received: (string | null)[] = [];
+  localServer(url => {
+    if (url.pathname === catalogPath) return json({ items: [], total: 0 });
+    if (url.pathname === projectPath) return json({ items: [{ gizmo: { id: 'g-p-cases' } }], cursor: null });
+    const cursor = url.searchParams.get('cursor');
+    received.push(cursor);
+    if (cursor === '0' || cursor === null) return json({ items: [{ id: 'one' }], cursor: 1 });
+    if (cursor === '1') return json({ items: [], next_cursor: 2, has_more: true });
+    if (cursor === '2') return json({ items: [{ id: 'two' }, { id: 'one' }], next_cursor: 'final/tail', has_more: true });
+    return json({ items: [{ id: 'three' }], has_more: false, next_cursor: null });
+  });
+  const result = value(await createAccountHistory().list(controller().signal));
+  expect(result.map(row => row.conversationId)).toEqual(['one','two','three']);
+  expect(received).toEqual(['0','1','2','final/tail']);
+});
+
+it('keeps healthy buckets and later projects when one project is forbidden or another has a stalled cursor', async () => {
+  const hits: string[] = [];
+  localServer(url => {
+    hits.push(url.pathname);
+    if (url.pathname === catalogPath) return json({ items: [{ id: url.searchParams.get('is_archived') === 'true' ? 'archive' : 'regular' }], has_more: false });
+    if (url.pathname === projectPath) return json({ items: ['denied','loop','good'].map(key => ({ gizmo: { gizmo: { id: 'g-p-' + key, display: { name: key } } } })), cursor: null });
+    if (url.pathname.endsWith('/g-p-denied/conversations')) return json({ error: 'PRIVATE_ERROR_BODY' }, 403);
+    if (url.pathname.endsWith('/g-p-loop/conversations')) return json({ items: [{ id: 'seen' }], cursor: 'repeat', has_more: true });
+    return json({ items: [{ id: 'project-only' }], has_more: false });
+  });
+  const result = value(await createAccountHistory().listCatalog!(controller().signal));
+  expect(result.conversations.map(row => row.conversationId)).toEqual(expect.arrayContaining(['regular','archive','seen','project-only']));
+  expect(hits.at(-1)).toContain('/g-p-good/');
+  expect(result.warnings.join(' ')).toMatch(/denied/u);
+  expect(result.warnings.join(' ')).toMatch(/loop/u);
+  expect(JSON.stringify(result)).not.toContain('PRIVATE_ERROR_BODY');
+  expect(await createAccountHistory().list(controller().signal)).toMatchObject({ ok: false });
+});
+
+it('accepts a duplicate-only offset window before a later chat and a numeric zero end cursor on the last project page', async () => {
+  const offsets: string[] = [];
+  localServer(url => {
+    if (url.pathname === projectPath) return json({ items: [{ gizmo: { id: 'g-p-zero' } }], cursor: null });
+    if (url.pathname !== catalogPath) return json({ items: [{ id: 'project' }], cursor: 0 });
+    if (url.searchParams.get('is_archived') === 'true') return json({ items: [], total: 9000 });
+    const offset = url.searchParams.get('offset')!;
+    offsets.push(offset);
+    if (offset === '0') return json({ offset, items: [{ id: 'first' }, { id: 'overlap' }], has_more: true });
+    if (offset === '2') return json({ offset, items: [{ id: 'overlap' }], has_more: true });
+    return json({ offset, items: [{ id: 'later' }], has_more: false });
+  });
+  const result = value(await createAccountHistory().listCatalog!(controller().signal));
+  expect(offsets).toEqual(['0','2','3']);
+  expect(result.warnings).toEqual([]);
+  expect(result.conversations.map(row => row.conversationId)).toEqual(['first','overlap','later','project']);
+});
+
+it('retains good items after a malformed row and previews from a project whose remaining pages are unavailable', async () => {
+  localServer(url => {
+    if (url.pathname === projectPath) return json({ items: [{ gizmo: { id: 'g-p-preview' },
+      conversations: { items: [{ id: 'preview' }] } }], cursor: null });
+    if (url.pathname !== catalogPath) return json({}, 403);
+    return url.searchParams.get('is_archived') === 'true' ? json({ items: [], has_more: false }) :
+      json({ items: [{ id: 'first' }, { id: '../untrusted' }, { id: 'second' }], has_more: false });
+  });
+  const result = value(await createAccountHistory().listCatalog!(controller().signal));
+  expect(result.conversations.map(row => row.conversationId)).toEqual(expect.arrayContaining(['first','second','preview']));
+  expect(result.warnings.join(' ')).toMatch(/普通对话目录/u);
+  expect(result.warnings.join(' ')).toMatch(/g-p-preview/u);
+});
+
+it('on rate limit stops network enumeration and only adds validated current-chat and sidebar links', async () => {
+  document.body.innerHTML = '<nav><a href="/c/sidebar?x=1#y"> Sidebar chat </a><a href="/g/g-p-test/c/in-project">Project chat</a>' +
+    '<a href="/share/id">share</a><a href="https://other.example/c/cross">cross</a><a href="/c/sidebar">duplicate</a></nav>' +
+    '<main><article><nav><a href="/c/in-answer">inline navigation</a></nav></article><a href="/c/inside">body</a></main>';
+  const requests = localServer(url => {
+    if (url.pathname !== catalogPath || url.searchParams.get('is_archived') !== 'false') throw new Error('Unexpected request after 429');
+    return url.searchParams.get('offset') === '0' ? json({ items: [{ id: 'taken' }], has_more: true }) : json({}, 429);
+  });
+  const result = value(await createAccountHistory().listCatalog!(controller().signal));
+  expect(result.conversations.map(row => row.conversationId).sort()).toEqual(['example','in-project','sidebar','taken']);
+  expect(result.conversations.find(row => row.conversationId === 'sidebar')).toEqual(
+    { conversationId:'sidebar', title:'Sidebar chat', url:'https://chatgpt.com/c/sidebar' });
+  expect(requests).toHaveBeenCalledTimes(3);
+  expect(result.warnings.join(' ')).toMatch(/频率|限流/u);
+  expect(result.warnings.join(' ')).toMatch(/页面|侧栏/u);
+});
+
+it('returns partial catalog on a session failure with visible links, genuine failure with none, and never substitutes after abort', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => json({}, 401)));
+  const source = createAccountHistory();
+  const result = value(await source.listCatalog!(controller().signal));
+  expect(result.conversations.map(row => row.conversationId)).toEqual(['example']);
+  expect(result.warnings.join(' ')).toMatch(/登录/u);
+  const aborted = controller(); aborted.abort();
+  expect(await source.listCatalog!(aborted.signal)).toMatchObject(error('ABORTED'));
+  history.replaceState({}, '', '/');
+  expect(await source.listCatalog!(controller().signal)).toMatchObject(error('UNAVAILABLE'));
+});
+
 it('keeps credentials local, enforces origin and cancellation and fails on untrusted conversation IDs', async () => {
   const handle = localServer(() => json(tree(q, a)));
   const source = createAccountHistory();

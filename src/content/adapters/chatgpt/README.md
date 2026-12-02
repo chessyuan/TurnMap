@@ -22,6 +22,10 @@
 
 `createAccountHistory()` 在顶层 `chatgpt.com` 标签页内，按选项页请求读取当前登录工作区。普通和归档目录按偏移翻页，独立项目目录按游标翻页，全程按对话 ID 去重。站点返回 429 时报告 `BUSY`。中止、失效的登录和停滞的游标都有可区分的错误，调用方可以列出未能完成的读取。[账号目录格式](https://github.com/skillsynchq/txcript/blob/main/docs/formats/chatgpt.md) · [项目分页实例](https://github.com/netr0m/chatgpt-exporter/blob/main/chatgpt_client.py)
 
+0.2.2 的 `listCatalog` 接受变化的 `total`、重叠的对话 ID、项目的数字或字符串游标，以及 `has_more` / `next_cursor` 返回形式。两个公开实现分别使用 `cursor` 和 `next_cursor` 遍历项目，普通目录均按偏移读取。测试夹具还覆盖了归档空页携带跨类别总数的情况。[c4nc 的实现](https://gist.github.com/c4nc/c7f2e79adc5c9d70adf10af9cdd1f8c6#file-chatgpt-archivist-mjs) · [Olyno 的实现](https://gist.github.com/Olyno/caf964facacbd4ae5524da56de1d7637#file-snatcher-js)
+
+访问受限的项目及未能继续的分页会在 `warnings` 中注明。其余来源继续读取，站点限流或登录失效会停止余下的请求。可从当前聊天地址和侧栏中的同源会话链接补充已核实条目，并向调用方说明其覆盖范围。取消仍返回 `ABORTED`。原 `list` 调用方在目录不完整时收到错误。
+
 `parseHistoryTranscript` 也可独立解析本机官方导出。它从 `current_node` 沿父链到根，仅交付当前分支公开的用户和助手消息。已确认的可见进度提示随正文保留。图片、音频等附件记录占位及数量，正文仍在生成时保留流式状态。文件内容格式未知、分支断链和未得到正文的空回答均返回错误。网站返回分段会话时逐页读取并复核最新窗口。[分段会话读取实例](https://github.com/skullboneslayer-sys/GPT-Navigator/blob/ed0f265f73e0b36789226d08870c3192560143e7/extension/history.js) · [公开进度消息](https://developers.openai.com/cookbook/articles/openai-harmony#preambles)
 
 [可见文本](../../extraction/text.ts) 保留 H1–H6 层级、代码块内容及缩进，并以占位文本表示附件或图片。调用 [extractMarkdownHeadings](../../extraction/headings.ts) 可从投影文本得到标题、层级和 UTF-16 起始偏移。文本遍历在接触后代文本前剪除隐藏、系统、工具、推理、编辑草稿及界面控件。附件仅使用可见标签或可访问名称。
