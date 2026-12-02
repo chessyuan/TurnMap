@@ -60,6 +60,7 @@ export const railStyles = `
 .tm-rail-preview[data-length="long"] .tm-rail-preview-text { -webkit-line-clamp: 7; }
 .tm-rail-status:empty { position: absolute; pointer-events: none; }
 .tm-rail-status:not(:empty) { top: 50%; transform: translateY(-50%); }
+.tm-rail-status a { color: inherit; text-decoration: underline; pointer-events: auto; }
 [data-side="right"] .tm-rail-status { right: max(40px, calc(env(safe-area-inset-right) + 36px)); }
 [data-side="left"] .tm-rail-status { left: max(40px, calc(env(safe-area-inset-left) + 36px)); }
 @media (pointer: coarse) {

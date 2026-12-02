@@ -3,6 +3,36 @@ import { watchWindows } from '../../observers/windows';
 import { boundPage, conversationRoot, problem } from './page';
 import { TurnReader, type NodeOwners } from './turns';
 
+export function waitForLayout(view: Window, ms: number, signal: AbortSignal) {
+  return new Promise<void>(resolve => {
+    const timer = view.setTimeout(finish, ms);
+    function finish() {
+      view.clearTimeout(timer);
+      signal.removeEventListener('abort', finish);
+      resolve();
+    }
+    signal.addEventListener('abort', finish, { once: true });
+    if (signal.aborted) finish();
+  });
+}
+
+/** Two controllers can keep restoring each other's scroll, even as row heights change slightly. */
+export class ScrollAttempts {
+  private recent: { scroller: Element; from: number; to: number }[] = [];
+
+  allow(scroller: Element, to: number) {
+    const from = scroller.scrollTop;
+    if (Math.abs(to - from) < Math.max(32, scroller.clientHeight / 2)) return true;
+    const tolerance = Math.max(4, Math.min(64, scroller.clientHeight / 8));
+    const fromHere = this.recent.filter(move => move.scroller === scroller && Math.abs(move.from - from) <= tolerance &&
+      Math.sign(move.to - move.from) === Math.sign(to - from));
+    if (fromHere.length >= 2 || fromHere.some(move => Math.abs(move.to - to) <= tolerance)) return false;
+    this.recent.push({ scroller, from, to });
+    if (this.recent.length > 4) this.recent.shift();
+    return true;
+  }
+}
+
 export function scrollContainer(doc: Document, start: Element): Element {
   for (let el: Element | null = start; el; el = el.parentElement) {
     const style = doc.defaultView?.getComputedStyle(el);

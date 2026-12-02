@@ -1,0 +1,236 @@
+import type { Page } from '@playwright/test';
+import { test, expect } from '../support/extension';
+import { conversationId, openConversation, openHeadings, url } from '../e2e/integration/conversation';
+
+async function openTimeline(page: Page, native: boolean) {
+  const id = conversationId();
+  const rows = Array.from({ length: 24 }, (_, i) =>
+    '<div data-turn-key="q' + i + '"><div data-chatgpt-search-unit-key="turn-' + i + ':user" data-chatgpt-search-message-ids="q' + i + '">' +
+    '<div data-user-message-bubble="true">继续</div></div><section></section></div>').join('');
+  const timeline = native ? 'data-app-action-timeline-scroll role="region"' : '';
+  const transcript = native ? 'data-thread-find-target="conversation" data-chatgpt-conversation-selection-target="' + id + '"' : '';
+  await page.route('https://chatgpt.com/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<!doctype html><meta charset="utf-8"><style>*{box-sizing:border-box}body{margin:0}#feed{height:400px;width:640px;overflow:auto;overflow-anchor:none}' +
+    '[data-user-message-bubble]{height:40px}section{min-height:240px}footer{height:600px}</style>' +
+    '<main><div id="feed" ' + timeline + '><div ' + transcript + '>' + rows + '<footer></footer></div></div></main>' }));
+  await page.goto(url(id) + '?keep=1#kept');
+  const rail = page.getByRole('listbox', { name: '提问导航' });
+  await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', '24');
+  await rail.press('End');
+  return rail.getByRole('option', { name: '提问 24，继续', exact: true });
+}
+
+async function watchScroll(page: Page) {
+  return page.locator('#feed').evaluateHandle(feed => {
+    const stats = { returns: 0, crossings: 0, frames: 0, requests: [] as string[], maxDrift: 0 };
+    const target = () => feed.querySelector<HTMLElement>('[data-chatgpt-search-message-ids="q23"]')!;
+    const sizing = feed.querySelector('section')!;
+    let native = false, zone = 0, landing: number | undefined;
+    function sample() {
+      const next = feed.scrollTop < 300 ? 0 : feed.scrollTop > 2500 ? 1 : zone;
+      if (zone !== next) stats.crossings++;
+      zone = next;
+      if (landing !== undefined) stats.maxDrift = Math.max(stats.maxDrift, Math.abs(target().getBoundingClientRect().top - landing));
+      stats.frames++;
+      requestAnimationFrame(sample);
+    }
+    requestAnimationFrame(sample);
+    let timer = 0;
+    feed.addEventListener('scroll', () => {
+      // A host with an existing reading anchor remeasures a virtual row and restores its original passage.
+      if (native || timer || feed.scrollTop < 2500) return;
+      timer = window.setTimeout(() => {
+        timer = 0;
+        if (native) return;
+        stats.returns++;
+        sizing.style.height = (stats.returns % 2 ? 280 : 284) + 'px';
+        feed.scrollTop = 0;
+      }, 95);
+    });
+    window.addEventListener('popstate', () => {
+      const address = new URL(location.href);
+      const id = address.searchParams.get('messageId');
+      if (!id) return;
+      stats.requests.push(id);
+      native = true;
+      // The router/virtualizer owns all scrolls while resolving its message link.
+      window.setTimeout(() => {
+        if (!target() || id !== 'q23') return;
+        const align = () => { feed.scrollTop += target().getBoundingClientRect().top - feed.getBoundingClientRect().top - 54; };
+        align();
+        landing = target().getBoundingClientRect().top;
+        address.searchParams.delete('messageId');
+        history.replaceState(history.state, '', address);
+        let parts = 0;
+        function stream() {
+          const p = document.createElement('p');
+          p.textContent = '这段长回答在选中的提问上方分批排版。'.repeat(100);
+          sizing.append(p);
+          align();
+          if (++parts < 32) setTimeout(stream, 22);
+        }
+        setTimeout(stream, 50);
+      }, 140);
+    });
+    return stats;
+  });
+}
+
+test('uses one native message link and makes no return trips during long-answer hydration', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const stats = await watchScroll(page);
+  const entries = await page.evaluate(() => history.length);
+  await last.click();
+  await page.waitForTimeout(1550);
+  const trace = await stats.jsonValue();
+  console.log('Native message navigation trace', trace);
+  expect(trace.returns).toBe(0);
+  expect(trace.crossings).toBe(1);
+  expect(trace.frames).toBeGreaterThan(10);
+  expect(trace.requests).toEqual(['q23']);
+  expect(trace.maxDrift).toBeLessThanOrEqual(2);
+  await expect(page.locator('[data-chatgpt-search-message-ids="q23"]')).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => ({ query: location.search, hash: location.hash, entries: history.length })))
+    .toEqual({ query: '?keep=1', hash: '#kept', entries });
+});
+
+test('stops correcting a legacy viewport when the host repeatedly restores a different passage', async ({ page }) => {
+  const last = await openTimeline(page, false);
+  const stats = await watchScroll(page);
+  await last.click();
+  await page.waitForTimeout(1150);
+  const first = await stats.jsonValue();
+  await page.waitForTimeout(650);
+  const end = await stats.jsonValue();
+  console.log('Legacy competing-scroll trace', first.returns, end.returns, end.crossings);
+  expect(end.returns).toBeLessThanOrEqual(2);
+  expect(end.crossings).toBe(first.crossings);
+  expect(end.requests).toEqual([]);
+});
+
+test('waits for the chosen duplicate to mount, preserves the draft and hands scrolling back after arrival', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  await expect(last).toHaveAttribute('href', /[?&]messageId=q23(?:&|#|$)/u);
+  await page.locator('#feed').evaluate(feed => {
+    const draft = document.createElement('textarea');
+    draft.value = '尚未发送';
+    document.body.append(draft);
+    const target = feed.querySelector('[data-chatgpt-search-message-ids="q23"]')!;
+    const parent = target.parentElement!;
+    target.remove();
+    window.addEventListener('popstate', () => {
+      const address = new URL(location.href);
+      if (address.searchParams.get('messageId') !== 'q23') return;
+      setTimeout(() => {
+        parent.prepend(target);
+        target.scrollIntoView({ block: 'start', behavior: 'instant' });
+        address.searchParams.delete('messageId');
+        history.replaceState(history.state, '', address);
+      }, 850);
+    });
+  });
+  await last.click();
+  await expect(page.locator('.tm-rail-status')).toContainText('ChatGPT');
+  const target = page.locator('[data-chatgpt-search-message-ids="q23"]');
+  await expect(target).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  await expect(page.locator('textarea')).toHaveValue('尚未发送');
+  await page.mouse.move(180, 160);
+  await page.mouse.wheel(0, -1200);
+  await expect(target).not.toBeInViewport();
+  const feed = page.locator('#feed');
+  const manual = await feed.evaluate(el => el.scrollTop);
+  await feed.locator('section').first().evaluate(el => { el.style.height = '6500px'; });
+  await page.waitForTimeout(300);
+  expect(await feed.evaluate(el => el.scrollTop)).toBe(manual);
+});
+
+test('a new selection withdraws the previous route and a real wheel cancels the remaining request', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const feed = page.locator('#feed');
+  await last.click();
+  await expect(page).toHaveURL(/messageId=q23/u);
+  const rail = page.getByRole('listbox', { name: '提问导航' });
+  await rail.getByRole('option', { name: '提问 23，继续', exact: true }).click();
+  await expect(page).toHaveURL(/messageId=q22/u);
+  await page.mouse.move(180, 160);
+  await page.mouse.wheel(0, 440);
+  await expect(page).toHaveURL(/\?keep=1#kept$/u);
+  await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBeGreaterThan(150);
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+});
+
+test('exposes the exact native permalink and leaves a modified click to the browser', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const href = await last.getAttribute('href');
+  expect(new URL(href!).searchParams.get('messageId')).toBe('q23');
+  await page.evaluate(() => {
+    // Document bubbling runs after the extension's actual click handler. Capture Chromium's
+    // default action here so a modifier click never sends the synthetic chat URL to ChatGPT.
+    document.addEventListener('click', event => {
+      const link = event.composedPath().find((node): node is HTMLAnchorElement => node instanceof HTMLAnchorElement);
+      if (event.isTrusted && (event.ctrlKey || event.metaKey) && link && !event.defaultPrevented) {
+        document.body.dataset.browserLink = link.href;
+      }
+      event.preventDefault();
+    }, { once: true });
+  });
+  await last.click({ modifiers: ['ControlOrMeta'] });
+  await expect(page.locator('body')).toHaveAttribute('data-browser-link', href!);
+  await expect(page).toHaveURL(/\?keep=1#kept$/u);
+  expect(await page.locator('#feed').evaluate(el => el.scrollTop)).toBe(0);
+});
+
+test('verifies the exact duplicate heading after the host finishes positioning its message', async ({ page }) => {
+  const id = conversationId();
+  await openConversation(page, id);
+  const headings = await openHeadings(page);
+  await page.locator('#feed').evaluate((feed, id) => {
+    feed.dataset.threadFindTarget = 'conversation';
+    feed.dataset.chatgptConversationSelectionTarget = id;
+    window.addEventListener('popstate', () => {
+      const address = new URL(location.href);
+      if (address.searchParams.get('messageId') !== 'a1') return;
+      const answer = feed.querySelector('[data-message-id="a1"]')!;
+      answer.scrollIntoView({ block: 'start' });
+      address.searchParams.delete('messageId');
+      history.replaceState(history.state, '', address);
+    });
+  }, id);
+  await headings.last().click();
+  await expect(page.locator('#feed h3')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('#feed h2')).not.toBeInViewport();
+});
+
+test('only confirms a tall message once its beginning is on screen', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const target = page.locator('[data-chatgpt-search-message-ids="q23"]');
+  await target.evaluate(box => {
+    (box as HTMLElement).style.height = '8000px';
+    window.addEventListener('popstate', () => {
+      const address = new URL(location.href);
+      if (address.searchParams.get('messageId') !== 'q23') return;
+      box.scrollIntoView({ block: 'center' });
+      address.searchParams.delete('messageId');
+      history.replaceState(history.state, '', address);
+    });
+  });
+  await last.click();
+  await expect(page.locator('.tm-rail-status')).toContainText('ChatGPT');
+  expect(await target.evaluate(el => el.getBoundingClientRect().top)).toBeLessThan(-1000);
+  await target.evaluate(el => el.scrollIntoView({ block: 'start' }));
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  expect(await target.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(0);
+});
+
+test('times out an ignored native request with an exact permalink and no scroll probe or reload', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const href = await last.getAttribute('href');
+  await last.click();
+  await expect(page).toHaveURL(/messageId=q23/u);
+  const link = page.getByRole('link', { name: '在新标签页打开这条消息' });
+  await expect(link).toBeVisible({ timeout: 18_000 });
+  await expect(link).toHaveAttribute('href', href!);
+  await expect(page).toHaveURL(/\?keep=1#kept$/u);
+  expect(await page.locator('#feed').evaluate(el => el.scrollTop)).toBe(0);
+});

@@ -4,6 +4,7 @@ import { readingStream } from '../../observers/reading';
 import { watchWindows } from '../../observers/windows';
 import { boundPage, currentPage, problem } from './page';
 import { cancelJump, revealMessage, type ReadMessageOrder } from './reveal';
+import { nativeMessageLink } from './native-navigation';
 import { readEarlierWindow } from './scroll';
 import type { NodeOwners } from './turns';
 
@@ -22,6 +23,7 @@ export function createChatGPTAdapter(doc: Document, readOrder?: ReadMessageOrder
   const timestamp = () => (state.lastObserved = Math.max(Date.now(), state.lastObserved + 1));
   return {
     supportsHeadingTargets: true,
+    messageLink(target) { return nativeMessageLink(doc, target); },
     watchReading(id, signal) { return readingStream(doc, id, owners, signal); },
     async currentConversation(signal) { return currentPage(doc, signal); },
     observe(id, signal) {

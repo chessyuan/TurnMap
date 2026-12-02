@@ -3,6 +3,7 @@ import { DEFAULT_SETTINGS, type ConversationId, type MessageId, type MessageRepo
 import { createPreview } from '../preview';
 import { railStyles } from './styles';
 import { TickList } from './tick-list';
+import { addMessageLink } from '../../../ui/message-link';
 
 export interface RailPreferences extends Pick<TurnMapSettings,
   'side' | 'theme' | 'messageRole' | 'density' | 'previewEnabled' | 'previewLength'> {
@@ -11,7 +12,7 @@ export interface RailPreferences extends Pick<TurnMapSettings,
 
 type RailServices = {
   readonly repository: Pick<MessageRepository, 'watchIndex'>;
-  readonly navigation: Pick<NavigationService, 'locate' | 'watchReading'>;
+  readonly navigation: Pick<NavigationService, 'locate' | 'watchReading' | 'messageLink'>;
 };
 
 export type RailOptions = Partial<RailPreferences>;
@@ -31,7 +32,7 @@ export function mountRail(
   style.textContent = railStyles;
   const nav = doc.createElement('nav');
   nav.className = 'tm-rail-nav';
-  const list = new TickList(doc, prefix);
+  const list = new TickList(doc, prefix, services.navigation.messageLink);
   const preview = createPreview(doc, prefix + '-preview');
   const status = doc.createElement('div');
   status.className = 'tm-rail-status';
@@ -166,11 +167,12 @@ export function mountRail(
     if (shown && prefs.previewLength !== previous.previewLength) showPreview(shown);
   }
 
-  function announce(message: string) {
+  function announce(message: string, href?: string | null) {
     hidePreview();
     status.textContent = message;
     win.clearTimeout(statusTimer);
-    statusTimer = win.setTimeout(() => { status.textContent = ''; }, 3500);
+    if (href) addMessageLink(status, href);
+    else statusTimer = win.setTimeout(() => { status.textContent = ''; }, 3500);
   }
 
   async function locate(item: NavigationItem) {
@@ -181,7 +183,8 @@ export function mountRail(
     win.clearTimeout(statusTimer);
     status.textContent = '';
     const label = item.role === 'assistant' ? '回答' : '提问';
-    const progressText = '正在定位' + label + '。若页面停在空白处，请在对话中轻滚一下。';
+    const href = services.navigation.messageLink?.(item);
+    const progressText = href ? '正在由 ChatGPT 定位' + label + '…' : '正在定位' + label + '。若页面停在空白处，请在对话中轻滚一下。';
     const progressTimer = win.setTimeout(() => {
       if (!operation.signal.aborted && !signal.aborted) status.textContent = progressText;
     }, 600);
@@ -190,7 +193,7 @@ export function mountRail(
       if (operation.signal.aborted || signal.aborted || list.indexOf(item.messageId) < 0) return;
       if (!result.ok && result.error.code !== 'ABORTED') {
         announce(result.error.code === 'NOT_RENDERED'
-          ? '此' + label + '尚未显示。请确认当前对话分支，或稍后重试。' : '暂时无法定位此' + label);
+          ? '此' + label + '尚未显示。请确认当前对话分支，或稍后重试。' : '暂时无法定位此' + label, href);
       }
     } catch {
       if (!operation.signal.aborted && !signal.aborted) announce('暂时无法定位此消息');
@@ -242,6 +245,8 @@ export function mountRail(
   list.element.addEventListener('click', (event) => {
     const item = list.itemFrom(event.target);
     if (item) {
+      if ((event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) && list.rowFor(item.messageId)?.hasAttribute('href')) return;
+      event.preventDefault();
       cursor = item.messageId;
       render();
       void locate(item);

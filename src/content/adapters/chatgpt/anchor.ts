@@ -1,6 +1,6 @@
 import type { Result } from '../../../shared';
 import { boundPage, conversationRoot } from './page';
-import { scrollContainer, visibleBounds } from './scroll';
+import { type ScrollAttempts, scrollContainer, visibleBounds } from './scroll';
 
 export interface Landing { element: Element; scroller: Element; top: number }
 
@@ -16,7 +16,7 @@ export function listenForScrollIntent(doc: Document, onInput: (event: Event) => 
 
 /** Keep the verified message at its landing position across asynchronous layout and virtual-list remounts. */
 export function holdLanding(doc: Document, id: string, initial: Landing, signal: AbortSignal, stop: () => void,
-  find: () => Element | undefined, seek: () => Promise<Result<Landing>>) {
+  find: () => Element | undefined, seek: () => Promise<Result<Landing>>, attempts: ScrollAttempts) {
   const view = doc.defaultView!;
   let landing = initial;
   let identityOwner: Element;
@@ -26,6 +26,7 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
   let checkIdentity = false;
   let frame = 0;
   let seeking = false;
+  let recoveries = 0;
   let movement: IntersectionObserver | undefined;
   const resize = new view.ResizeObserver(schedule);
   const mutations = new view.MutationObserver(records => {
@@ -102,7 +103,9 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
         } else {
           rememberOffset(previousScroll);
         }
-        scroller.scrollTo({ top: scroller.scrollTop + drift, behavior: 'instant' });
+        const destination = scroller.scrollTop + drift;
+        if (!attempts.allow(scroller, destination)) { stop(); return; }
+        scroller.scrollTo({ top: destination, behavior: 'instant' });
       }
       const correctedTop = exact.getBoundingClientRect().top;
       if (Math.abs(correctedTop - top) <= 1 && visibleBounds(doc, exact)) {
@@ -113,6 +116,7 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
       }
     }
     disconnect();
+    if (++recoveries > 2) { stop(); return; }
     seeking = true;
     // Use the same exact-ID/shell/index path even if the host recycled the selected DOM node.
     void seek().then(result => {
@@ -128,6 +132,7 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
   view.addEventListener('pagehide', stop, { signal });
   view.addEventListener('popstate', checkRoute, { signal });
   (view as Window & { navigation?: EventTarget }).navigation?.addEventListener('currententrychange', checkRoute, { signal });
-  signal.addEventListener('abort', disconnect, { once: true });
+  const deadline = view.setTimeout(stop, 15_000);
+  signal.addEventListener('abort', () => { view.clearTimeout(deadline); disconnect(); }, { once: true });
   watch(initial);
 }

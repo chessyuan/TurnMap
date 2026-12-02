@@ -1,3 +1,4 @@
+import { addMessageLink } from '../../../ui/message-link';
 import { DEFAULT_SETTINGS, type ConversationIndex, type IndexStatus, type MessageRef, type MessageRole,
   type MountPanel, type TurnMapSettings } from '../../../shared';
 import { BookmarksView, savedTargets } from '../bookmarks';
@@ -140,7 +141,11 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
       if (request.signal.aborted || signal.aborted) return;
       // Closing the narrow drawer after success must leave the verified reading position active.
       jump = undefined;
-      if (!result.ok) ui.notice.textContent = errorMessage(result.error);
+      if (!result.ok) {
+        ui.notice.textContent = errorMessage(result.error);
+        const href = result.error.code !== 'ABORTED' && services.navigation.messageLink?.(target);
+        if (href) addMessageLink(ui.notice, href);
+      }
       else if (doc.defaultView?.matchMedia('(max-width: 480px)').matches) close(true);
     } catch { if (!request.signal.aborted) ui.notice.textContent = '定位服务暂时不可用。'; }
   }

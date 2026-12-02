@@ -4,12 +4,13 @@ import type { MessageId, NavigationItem } from '../../../shared';
 export class TickList {
   readonly element: HTMLDivElement;
   private readonly space: HTMLDivElement;
-  private readonly rows = new Map<number, HTMLDivElement>();
+  private readonly rows = new Map<number, HTMLAnchorElement>();
   private positions = new Map<MessageId, number>();
   private itemsChanged = true;
   items: readonly NavigationItem[] = [];
 
-  constructor(private readonly doc: Document, private readonly prefix: string) {
+  constructor(private readonly doc: Document, private readonly prefix: string,
+    private readonly messageLink?: (item: NavigationItem) => string | null) {
     this.element = doc.createElement('div');
     this.element.className = 'tm-rail-window';
     this.element.tabIndex = 0;
@@ -73,13 +74,15 @@ export class TickList {
     }
     // Insert backwards so prepend, append and jumps all preserve accessibility-tree order.
     const keyboardFocus = this.element.matches(':focus-visible');
-    let next: HTMLDivElement | null = null;
+    let next: HTMLAnchorElement | null = null;
     for (let i = end - 1; i >= start; i--) {
       const item = this.items[i]!;
       let row = this.rows.get(i);
       const needsLabel = !row || this.itemsChanged;
       if (!row) {
-        row = this.doc.createElement('div');
+        row = this.doc.createElement('a');
+        row.tabIndex = -1;
+        row.draggable = false;
         row.className = 'tm-rail-option';
         row.id = this.prefix + '-option-' + i;
         row.dataset.index = String(i);
@@ -91,6 +94,9 @@ export class TickList {
         this.rows.set(i, row);
       }
       if (needsLabel) {
+        const href = this.messageLink?.(item);
+        if (href) row.href = href;
+        else row.removeAttribute('href');
         const label = item.role === 'assistant' ? 'AI 回答' : '提问';
         row.setAttribute('aria-label', label + ' ' + (i + 1) + (item.preview ? '，' + item.preview : ''));
         row.setAttribute('aria-setsize', String(this.items.length));

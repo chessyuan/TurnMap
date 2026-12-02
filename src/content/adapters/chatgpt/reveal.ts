@@ -1,7 +1,8 @@
 import type { MessageRef, Result } from '../../../shared';
 import { holdLanding, listenForScrollIntent, type Landing } from './anchor';
+import { followNativeLink, nativeMessageLink } from './native-navigation';
 import { boundPage, conversationRoot, problem } from './page';
-import { scrollContainer, visibleBounds } from './scroll';
+import { ScrollAttempts, scrollContainer, visibleBounds, waitForLayout } from './scroll';
 import { IndexedScroll } from './seek';
 import { findTurnShell, TurnReader, type NodeOwners } from './turns';
 
@@ -23,19 +24,6 @@ function alignMessage(doc: Document, element: Element, scroller: Element) {
   if (offset < -1) scroller.scrollTo({ top: scroller.scrollTop + offset, behavior: 'instant' });
 }
 
-function pause(view: Window, ms: number, signal?: AbortSignal) {
-  return new Promise<void>(resolve => {
-    const timer = view.setTimeout(finish, ms);
-    function finish() {
-      view.clearTimeout(timer);
-      signal?.removeEventListener('abort', finish);
-      resolve();
-    }
-    signal?.addEventListener('abort', finish, { once: true });
-    if (signal?.aborted) finish();
-  });
-}
-
 export async function revealMessage(doc: Document, target: MessageRef, owners: NodeOwners, signal?: AbortSignal,
   readOrder?: ReadMessageOrder): Promise<Result<void>> {
   const page = boundPage(doc, target?.conversationId, signal);
@@ -53,7 +41,13 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
   activeJumps.set(doc, stop);
   signal?.addEventListener('abort', stop, { once: true, signal: life.signal });
   const reader = new TurnReader(target.conversationId, owners);
-  const seek = (recovering = false) => seekMessage(doc, target, reader, life.signal, readOrder, recovering);
+  const href = nativeMessageLink(doc, target);
+  if (href) {
+    try { return await followNativeLink(doc, target, href, reader, life.signal); }
+    finally { stop(); }
+  }
+  const attempts = new ScrollAttempts();
+  const seek = (recovering = false) => seekMessage(doc, target, reader, life.signal, readOrder, recovering, attempts);
   const first = await seek();
   if (!first.ok) { stop(); return first; }
   if (life.signal.aborted) return { ok: false, error: problem('ABORTED') };
@@ -61,12 +55,12 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
     const root = conversationRoot(doc);
     return root ? reader.find(root, target.messageId, target.headingId) : undefined;
   };
-  holdLanding(doc, target.conversationId, first.value, life.signal, stop, find, () => seek(true));
+  holdLanding(doc, target.conversationId, first.value, life.signal, stop, find, () => seek(true), attempts);
   return { ok: true, value: undefined };
 }
 
 async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader, signal: AbortSignal,
-  readOrder: ReadMessageOrder | undefined, recovering: boolean): Promise<Result<Landing>> {
+  readOrder: ReadMessageOrder | undefined, recovering: boolean, attempts: ScrollAttempts): Promise<Result<Landing>> {
   const view = doc.defaultView!;
   const started = Date.now();
   const deadline = started + 15_000;
@@ -96,7 +90,7 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
       const root = conversationRoot(doc);
       if (!root) {
         if (!recovering && !aim && !shell && !seeker) return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
-        await pause(view, 64, signal);
+        await waitForLayout(view, 64, signal);
         continue;
       }
       const exact = reader.find(root, target.messageId, target.headingId);
@@ -128,17 +122,17 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
           return { ok: true, value: { element: exact, scroller, top: exact.getBoundingClientRect().top } };
         }
         if (aim && now - aim.at >= 400) return notRendered();
-        await pause(view, 64, signal);
+        await waitForLayout(view, 64, signal);
         continue;
       }
       // A render may detach the real message for a frame before placing its replacement.
-      if (recovering && now - started < 350) { await pause(view, 64, signal); continue; }
+      if (recovering && now - started < 350) { await waitForLayout(view, 64, signal); continue; }
       const parent = target.headingId ? reader.find(root, target.messageId) : undefined;
       // A fully rendered message may have been edited. Only its exact heading can complete a jump.
       if (parent && !readOrder && !shell) return notRendered();
       const hint = parent ?? findTurnShell(root, target);
-      if (hint && (hint !== shell || now - shellAt < (readOrder ? 4000 : 5000))) {
-        if (hint !== shell) {
+      if (hint && (!shell || now - shellAt < (readOrder ? 4000 : 5000))) {
+        if (!shell) {
           remember(scrollContainer(doc, hint));
           hint.scrollIntoView(center);
           shell = hint;
@@ -166,11 +160,12 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
           // A real wheel event can be the site's mount trigger. Give it time to render
           // without issuing more estimated scrolls after the user took control.
           if (now - userInputAt > 1200) return { ok: false, error: problem('ABORTED') };
-          await pause(view, 100, signal);
+          await waitForLayout(view, 100, signal);
           continue;
         }
         const move = seeker.next(doc, root, target.conversationId);
         if (move) {
+          if (!attempts.allow(move.scroller, move.top)) return notRendered();
           remember(move.scroller);
           move.scroller.scrollTo({ top: move.top, behavior: 'instant' });
           lastMove = now;
@@ -178,7 +173,7 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
       } else if (!aim || now - aim.at > 1800) {
         return notRendered();
       }
-      await pause(view, 100, signal);
+      await waitForLayout(view, 100, signal);
     }
     const active = boundPage(doc, target.conversationId, signal);
     if (!active.ok) return active;
@@ -188,7 +183,7 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
   } finally {
     orderRequest?.abort();
     inputs.abort();
-    if (!reached && userInputAt === undefined && origin?.scroller.isConnected && boundPage(doc, target.conversationId, signal).ok) {
+    if (!recovering && !reached && userInputAt === undefined && origin?.scroller.isConnected && boundPage(doc, target.conversationId, signal).ok) {
       origin.scroller.scrollTo({ top: origin.top, behavior: 'instant' });
     }
   }

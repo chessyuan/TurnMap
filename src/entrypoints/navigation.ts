@@ -15,6 +15,7 @@ export function createNavigation(
   let jump: AbortController | undefined;
   const changed = () => failure('CONVERSATION_CHANGED', 'The active conversation changed.');
   return {
+    ...(adapter.messageLink && { messageLink: adapter.messageLink.bind(adapter) }),
     ...(adapter.supportsHeadingTargets && { supportsHeadingTargets: true }),
     ...(adapter.watchReading && { watchReading: adapter.watchReading.bind(adapter) }),
     async capture(conversationId, signal) {

@@ -10,6 +10,8 @@ export type HistoryStep =
   | { readonly kind: 'stalled' };
 
 export interface ReadingNavigation {
+  /** First-party URL for the containing message on the current conversation surface. */
+  messageLink?(target: MessageRef): string | null;
   /** Only advertise when reveal/locate verifies the exact requested heading. */
   readonly supportsHeadingTargets?: true;
   watchReading?(conversationId: ConversationId, signal: AbortSignal): AsyncIterable<Result<MessageRef | null>>;
