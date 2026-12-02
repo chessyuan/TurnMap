@@ -59,9 +59,16 @@ export class ConversationDirectory implements TurnDirectory {
   private alternatives = new Map<string, readonly string[]>();
   private returning: readonly string[] | undefined;
   private unverified: readonly NavigationItem[] = [];
+  private streaming = new Set<string>();
+  private waitingForHead = false;
+  private delayedReads = 0;
+  private checkedOnActivity = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
 
   constructor(private readonly id: string, public batchSize: number, private readonly life: AbortSignal,
-    private readonly read: ReadPage) {}
+    private readonly read: ReadPage) {
+    life.addEventListener('abort', () => this.clearTimer(), { once: true });
+  }
 
   get hasMore() { return this.next !== null || this.goal < this.turns.length; }
   has(id: string) { return this.published.has(id); }
@@ -91,6 +98,8 @@ export class ConversationDirectory implements TurnDirectory {
       snapshot.messages.some(row => row.conversationId !== this.id)) return;
     this.lastObservation = snapshot.observedAt;
     if (!snapshot.messages.length) return;
+    let activity = snapshot.messages.some(row => row.state === 'final' && this.streaming.has(row.messageId));
+    this.streaming = new Set(snapshot.messages.filter(row => row.state === 'streaming').map(row => row.messageId));
     const rows: NavigationItem[] = snapshot.messages.map(row => ({ conversationId: this.id, messageId: row.messageId,
       role: row.role, preview: messagePreview(row.text), bookmark: null, ...(row.headings ? { headings: row.headings } : {}) }));
     const fork = snapshot.branchSwitch;
@@ -108,22 +117,22 @@ export class ConversationDirectory implements TurnDirectory {
       // Only retain stable IDs for a previously visited sibling. Its old previews never become current by themselves.
       this.alternatives.set(fork.previousMessageId, old >= 0 ? prior.slice(old).map(row => row.messageId) : []);
       this.returning = this.alternatives.get(fork.nextMessageId);
-      this.unverified = [];
       this.retired = new Set([fork.previousMessageId, ...(cut >= 0 ? prior.slice(cut).map(row => row.messageId) : [])]);
       for (const row of rows) this.retired.delete(row.messageId);
       this.activeSuffix = new Set(suffix.map(row => row.messageId));
       this.request?.abort();
       this.request = undefined;
-      this.loading = this.restart = false;
-      this.error = this.tip = this.owner = null;
-      this.used.clear();
-      this.next = undefined;
-      this.verifyPage = true;
+      this.loading = false;
+      this.error = null;
+      this.clearTimer();
+      this.waitingForHead = this.checkedOnActivity = false;
+      this.delayedReads = 0;
+      this.resetCursor();
       this.goal = Math.max(this.items.filter(row => row.role === 'user').length, this.batchSize);
       this.replace([...prefix, ...suffix]);
       this.publish();
       this.notify();
-      if (this.started) void this.fill();
+      if (this.started) void this.fill(true);
     } else if (this.messages.length && !rows.some(row => this.retired.has(row.messageId))) {
       const tail = this.messages.at(-1)!.messageId;
       const last = rows.findIndex(row => row.messageId === tail);
@@ -135,13 +144,19 @@ export class ConversationDirectory implements TurnDirectory {
           for (const row of appended) this.activeSuffix?.add(row.messageId);
           this.replace([...this.messages, ...appended]);
           // New turns do not close previously opened turns.
-          this.goal += appended.filter(row => row.role === 'user').length;
+          const users = appended.filter(row => row.role === 'user').length;
+          activity ||= users > 0;
+          this.goal += users;
           this.publish();
           this.notify();
         }
       }
     }
     this.lastWindow = rows;
+    if (activity && this.waitingForHead && !this.loading && !this.checkedOnActivity) {
+      this.checkedOnActivity = true;
+      this.refreshHead();
+    }
   }
 
   subscribe(listener: () => void) {
@@ -173,22 +188,51 @@ export class ConversationDirectory implements TurnDirectory {
 
   start() { if (!this.started) this.loadMore(); }
 
+  private clearTimer() {
+    clearTimeout(this.timer);
+    this.timer = undefined;
+  }
+
+  private resetCursor() {
+    this.restart = false;
+    this.next = undefined;
+    this.tip = this.owner = null;
+    this.verifyPage = !!this.activeSuffix;
+    this.used.clear();
+    this.unverified = [];
+  }
+
+  private refreshHead() {
+    this.clearTimer();
+    if (this.loading || this.life.aborted || !this.verifyPage) return;
+    this.resetCursor();
+    void this.fill(true);
+  }
+
+  private scheduleHead() {
+    this.waitingForHead = true;
+    if (this.delayedReads >= 2 || this.timer !== undefined || this.life.aborted) return;
+    const delay = this.delayedReads === 0 ? 800 : 3_000;
+    this.timer = setTimeout(() => {
+      this.delayedReads++;
+      this.refreshHead();
+    }, delay);
+  }
+
   loadMore() {
     if (this.loading || this.life.aborted || !this.hasMore) return;
+    this.clearTimer();
     this.started = true;
-    if (!this.error) this.goal = Math.min(this.goal, this.turns.length) + this.batchSize;
+    if (!this.error && !this.verifyPage) this.goal = Math.min(this.goal, this.turns.length) + this.batchSize;
     if (this.restart) {
       if (!this.activeSuffix) this.replace([]);
-      this.verifyPage = !!this.activeSuffix;
-      this.unverified = [];
-      this.next = undefined; this.tip = this.owner = null;
-      this.used.clear(); this.restart = false;
+      this.resetCursor();
       if (!this.activeSuffix) this.goal = this.batchSize;
     }
     void this.fill();
   }
 
-  private async fill() {
+  private async fill(automatic = false) {
     const request = new AbortController();
     this.request = request;
     const abort = () => request.abort();
@@ -206,13 +250,22 @@ export class ConversationDirectory implements TurnDirectory {
         const size = this.verifyPage ? this.batchSize : Math.min(this.batchSize, this.goal - this.turns.length);
         const page = await this.read(this.id, this.next ?? null, size, this.owner, signal);
         if (signal.aborted) return;
-        if (!page.ok) { this.error = page.error.message; this.restart = page.error.code === 'STALE_CURSOR'; break; }
+        if (!page.ok) {
+          this.waitingForHead = false;
+          this.clearTimer();
+          this.error = page.error.message;
+          this.restart = page.error.code === 'STALE_CURSOR';
+          break;
+        }
         const { items, before, tip, owner } = page.value;
         const sameBranch = !(before && this.used.has(before) || this.tip && tip && this.tip !== tip ||
           this.owner && owner && this.owner !== owner);
         const accepted = sameBranch ? this.accept(items, before) : false;
         if (!accepted) {
-          this.error = '对话分支或分页已变化，可重新读取目录。';
+          if (this.verifyPage && sameBranch) {
+            if (!automatic) this.error = '已显示当前分支，账号目录尚未同步，可稍后加载。';
+            this.scheduleHead();
+          } else this.error = '对话分支或分页已变化，可重新读取目录。';
           this.restart = true;
           break;
         }
@@ -227,9 +280,12 @@ export class ConversationDirectory implements TurnDirectory {
             emptyPages = items.length ? 0 : emptyPages + 1;
             continue;
           }
-          this.error = '最新目录页尚未到达已切换的消息位置，可继续向前核对。';
+          if (!automatic) this.error = '最新目录页尚未到达已切换的消息位置，可继续向前核对。';
+          this.scheduleHead();
           break;
         }
+        this.waitingForHead = false;
+        this.clearTimer();
         this.verifyPage = false;
         emptyPages = this.turns.length === count ? emptyPages + 1 : 0;
         if (this.turns.length > count && this.turns.length < this.goal && before !== null) {

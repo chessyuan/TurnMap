@@ -114,3 +114,45 @@ it('preserves fork evidence when a streaming update coalesces before the consume
   expect(next.branchSwitch).toEqual({ previousMessageId: 'old', nextMessageId: 'new', predecessorId: 'q' });
   expect(next.messages[1]?.text).toBe('回答追加');
 });
+
+function separate(q: string, a: string) {
+  const combined = round(q, a);
+  return [...combined.children].map(body => {
+    const article = document.createElement('article');
+    article.dataset.turnKey = q;
+    article.append(body);
+    for (const button of body.querySelectorAll('button')) article.append(button);
+    return article;
+  });
+}
+
+it('detects an alternative answer if a saved edit optimistically reuses the original user ID', async () => {
+  const [q, a] = separate('old-q', 'old-a');
+  thread().append(q!, a!, ...separate('old-tail', 'old-tail-a'));
+  const stream = observe(); await stream.next();
+  const edit = q!.querySelector<HTMLButtonElement>('[aria-label="Edit message"]')!;
+  edit.setAttribute('aria-label', '编辑消息'); edit.click();
+  const save = document.createElement('button'); save.textContent = '保存并提交'; q!.append(save); save.click();
+  q!.querySelector('[data-user-message-bubble]')!.textContent = '真正修改过的提问';
+  expect((await stream.next()).branchSwitch).toBeUndefined();
+  thread().replaceChildren(...separate('old-q', 'new-a'));
+  expect((await stream.next()).branchSwitch).toEqual({ previousMessageId: 'old-a', nextMessageId: 'new-a', predecessorId: 'old-q' });
+  thread().replaceChildren(...separate('new-q', 'new-a'));
+  expect((await stream.next()).branchSwitch).toMatchObject({ previousMessageId: 'old-q', nextMessageId: 'new-q' });
+});
+
+it('identifies a native answer version without ARIA positions or a preceding button click', async () => {
+  thread().append(...separate('q', 'a1'), ...separate('old-tail', 'old-tail-a'));
+  const stream = observe(); await stream.next();
+  thread().replaceChildren(...separate('q', 'a2'));
+  expect((await stream.next()).branchSwitch).toEqual({ previousMessageId: 'a1', nextMessageId: 'a2', predecessorId: 'q' });
+});
+
+it('scopes the localized version control to the question on which the site displayed it', async () => {
+  const [q, a] = separate('q', 'a');
+  thread().append(q!, a!);
+  const stream = observe(); await stream.next();
+  const button = document.createElement('button'); button.setAttribute('aria-label', '上一个回复'); q!.append(button); button.click();
+  thread().replaceChildren(...separate('q-alt', 'a-alt'));
+  expect((await stream.next()).branchSwitch).toMatchObject({ previousMessageId: 'q', nextMessageId: 'q-alt' });
+});

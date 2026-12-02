@@ -25,12 +25,14 @@ interface Intent {
   expires: number;
 }
 
+interface AnswerSlot { id: string; unit: string | null }
+
 /** Keep evidence from before React removes an editor or a selected version's body. */
 export class BranchTracker {
   private rows: Slot[] = [];
   private first: Slot | undefined;
   private intent?: Intent;
-  private answers = new Map<string, string>();
+  private answers = new Map<string, AnswerSlot>();
 
   listen(doc: Document) {
     const clear = () => { delete this.intent; };
@@ -43,7 +45,7 @@ export class BranchTracker {
       const any = (re: RegExp) => labels.some(label => re.test(label));
       const shell = button.closest(shellSelector);
       if (this.intent?.editing && shell && this.inTargetShell(this.intent, shell)) {
-        if (any(/^(?:cancel|取消)$/iu)) { clear(); return; }
+        if (any(/^(?:cancel|back|取消|返回)$/iu)) { clear(); return; }
         if (any(/^(?:save(?: changes| (?:&|and) submit)?|submit|send|保存(?:并提交|更改)?|提交|发送)$/iu)) {
           this.intent.editing = false;
           this.intent.expires = Date.now() + 30_000;
@@ -60,6 +62,7 @@ export class BranchTracker {
       const marker = button.closest(roleSelector);
       let scope = local.filter(row => row.node.contains(button) || marker && marker.contains(row.node));
       if (edit || retry) scope = local.filter(row => row.role === (edit ? 'user' : 'assistant'));
+      else if (local.length === 1) scope = local;
       else if (scope.length !== 1 && any(/(?:response|answer|回复|回答)/iu)) scope = local.filter(row => row.role === 'assistant');
       else if (!scope.length) scope = local;
       if (scope.length !== 1) return;
@@ -114,27 +117,35 @@ export class BranchTracker {
     if (!rows.length) return;
     const previous = new Map(this.rows.map(row => [row.id, row]));
     const visible = new Set(rows.map(row => row.id));
-    const answers = new Map<string, string>();
-    const grouped = new Map<Element, Slot[]>();
+    const answers = new Map<string, AnswerSlot>();
+    const grouped = new Map<string | Element, Slot[]>();
     for (const row of rows) {
-      const group = grouped.get(row.shell);
+      const key = row.shell.getAttribute('data-turn-key') || row.shell;
+      const group = grouped.get(key);
       if (group) group.push(row);
-      else grouped.set(row.shell, [row]);
+      else grouped.set(key, [row]);
     }
-    for (const group of grouped.values()) {
+    for (const [key, group] of grouped) {
       const [q, a] = group;
-      if (group.length === 2 && q?.role === 'user' && a?.role === 'assistant') answers.set(q.id, a.id);
+      if (group.length !== 2 || q?.role !== 'user' || a?.role !== 'assistant' || q.shell !== a.shell && key !== q.id) continue;
+      const marker = a.node.closest('[data-chatgpt-search-unit-key],[data-content-search-unit-key]');
+      answers.set(q.id, { id: a.id, unit: marker?.getAttribute('data-chatgpt-search-unit-key') ??
+        marker?.getAttribute('data-content-search-unit-key') ?? null });
     }
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i]!, before = rows[i - 1];
       if (before) row.previousVisible = before.id;
       if (i === 0 && atStart) row.predecessor = null;
       else if (before && (before.position && row.position && before.position.list === row.position.list &&
-        before.position.index + 1 === row.position.index || answers.get(before.id) === row.id)) row.predecessor = before.id;
+        before.position.index + 1 === row.position.index || answers.get(before.id)?.id === row.id)) row.predecessor = before.id;
     }
     let change: Switch | undefined;
     const declare = (old: string, row: Slot, predecessor: string | null | undefined) => {
-      if (old === row.id || visible.has(old) || previous.has(row.id) || this.intent && old !== this.intent.target.id) return;
+      if (old === row.id || visible.has(old) || previous.has(row.id)) return;
+      // An edit can briefly retain the user ID while the site installs its new answer. The confirmed answer
+      // slot can change first. Preserve the original edit witness until the replacement user ID is mounted.
+      if (this.intent && !this.intent.editing && old !== this.intent.target.id && (row.predecessor !== this.intent.target.id ||
+          this.answers.get(this.intent.target.id)?.id !== old)) return;
       change = { previousMessageId: old, nextMessageId: row.id,
         ...(predecessor !== undefined ? { predecessorId: predecessor } : {}) };
     };
@@ -169,12 +180,16 @@ export class BranchTracker {
       if (change) break;
       const old = row.position && slots.get(row.position.list)?.get(row.role + row.position.index);
       if (old) declare(old.id, row, old.predecessor === row.predecessor ? row.predecessor : undefined);
-      if (!change && row.predecessor && answers.get(row.predecessor) === row.id) {
+      if (!change && row.predecessor && answers.get(row.predecessor)?.id === row.id) {
         const priorAnswer = this.answers.get(row.predecessor);
-        if (priorAnswer) declare(priorAnswer, row, row.predecessor);
+        if (priorAnswer && (priorAnswer.unit && priorAnswer.unit === answers.get(row.predecessor)?.unit ||
+          intent && !intent.editing && intent.target.id === row.predecessor)) declare(priorAnswer.id, row, row.predecessor);
       }
     }
-    if (change) { delete this.intent; this.answers.clear(); }
+    if (change) {
+      if (this.intent && !visible.has(this.intent.target.id)) delete this.intent;
+      this.answers.clear();
+    }
     if (atStart) this.first = rows[0];
     for (const [q, a] of answers) this.answers.set(q, a);
     this.rows = rows;

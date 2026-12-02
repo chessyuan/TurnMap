@@ -42,7 +42,7 @@ it('cuts the old directory at the selected sibling, ignores the old cursor respo
   d.observeSnapshot(view(older, 12));
   expect(d.has('user21')).toBe(true);
   await settle(d);
-  expect(d.error).toBeTruthy();
+  expect(d.error).toBeNull();
   expect(d.has('user2')).toBe(false);
   d.loadMore(); await settle(d);
   expect(d.error).toBeNull();
@@ -116,6 +116,48 @@ it.each([true, false])('automatically restores the recent turns of a selected ol
   expect(d.error).toBeNull();
   expect(ids(d)).toEqual(['user9','user10']);
   expect(read.mock.calls.length - beforeReturn).toBe(hadFork ? 1 : 5);
+});
+
+it('quietly rechecks a lagging head after a completed stream, independently of how many tokens were observed', async () => {
+  vi.useFakeTimers();
+  const life = new AbortController(), old = [item(1), item(2)], fresh = [item(1), item(3), item(3, 'assistant')];
+  let server = old;
+  const read = vi.fn(async () => ok(server, null));
+  const d = new ConversationDirectory('c', 5, life.signal, read);
+  try {
+    d.start(); await Promise.resolve();
+    const fork = view(fresh, 1, { previousMessageId: 'user2', nextMessageId: 'user3', predecessorId: 'user1' });
+    const frame = (stamp: number, state: 'streaming' | 'final'): ConversationSnapshot => ({ ...view(fresh, stamp),
+      messages: fork.messages.map(row => row.role === 'assistant' ? { ...row, state, text: '输出' + stamp } : row) });
+    d.observeSnapshot({ ...frame(1, 'streaming'), branchSwitch: fork.branchSwitch! });
+    await Promise.resolve();
+    for (let i = 2; i < 30; i++) d.observeSnapshot(frame(i, 'streaming'));
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(d.error).toBeNull(); expect(d.has('user3')).toBe(true);
+    server = fresh;
+    d.observeSnapshot(frame(30, 'final'));
+    await vi.runAllTimersAsync();
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(d.error).toBeNull(); expect(d.hasMore).toBe(false);
+  } finally { life.abort(); vi.useRealTimers(); }
+});
+
+it('bounds delayed rechecks and cancels the previous selection timers when the route ends', async () => {
+  vi.useFakeTimers();
+  const life = new AbortController(), old = [item(1)], fresh = [item(2)];
+  const read = vi.fn(async () => ok(old, null));
+  const d = new ConversationDirectory('c', 2, life.signal, read);
+  try {
+    d.start(); await Promise.resolve();
+    d.observeSnapshot(view(fresh, 1, { previousMessageId: 'user1', nextMessageId: 'user2' }));
+    await vi.runAllTimersAsync();
+    expect(read).toHaveBeenCalledTimes(4); // initial, switch and two bounded delayed reads
+    expect(d.has('user2')).toBe(true); expect(d.error).toBeNull();
+    d.observeSnapshot(view([item(3)], 2, { previousMessageId: 'user2', nextMessageId: 'user3' }));
+    await Promise.resolve(); life.abort(); const reads = read.mock.calls.length;
+    await vi.runAllTimersAsync();
+    expect(read).toHaveBeenCalledTimes(reads);
+  } finally { life.abort(); vi.useRealTimers(); }
 });
 
 it('slices oversized pages by questions, keeps their answers and uses spare rounds before another request', async () => {
