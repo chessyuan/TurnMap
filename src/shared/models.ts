@@ -33,6 +33,13 @@ export interface ConversationSnapshot {
   readonly metadata: ConversationMetadata;
   readonly observedAt: number;
   readonly messages: readonly ConversationMessage[];
+  /** Positive evidence of two alternatives at one branch point. The replacement is in messages. */
+  readonly branchSwitch?: {
+    readonly previousMessageId: MessageId;
+    readonly nextMessageId: MessageId;
+    /** Verified immediate predecessor in the public message chain; null identifies its root. */
+    readonly predecessorId?: MessageId | null;
+  };
   readonly placement:
     | { readonly kind: 'overlap' }
     | { readonly kind: 'before' | 'after'; readonly anchorId: MessageId };
