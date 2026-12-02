@@ -33,6 +33,8 @@ export interface ConversationSnapshot {
   readonly metadata: ConversationMetadata;
   readonly observedAt: number;
   readonly messages: readonly ConversationMessage[];
+  /** A native version change lost every positional anchor. Requests current-path verification only. */
+  readonly branchCheck?: { readonly previousMessageId: MessageId };
   /** Observed alternatives at a fork, or a verified path repairing a previous index. The new witness is in messages. */
   readonly branchSwitch?: {
     readonly previousMessageId: MessageId;
