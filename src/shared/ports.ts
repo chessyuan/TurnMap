@@ -3,6 +3,7 @@ import type {
   ConversationSnapshot, IndexSummary, MessageRef, MessageRole,
 } from './models';
 import type { Result, TurnMapError } from './result';
+import type { FeatureContext, FeatureSection, PanelController } from './features';
 
 export type HistoryStep =
   | { readonly kind: 'snapshot'; readonly snapshot: ConversationSnapshot }
@@ -99,6 +100,7 @@ export interface NavigationService extends ReadingNavigation {
 }
 
 export interface PanelServices {
+  readonly openOptions?: (section: FeatureSection, context: FeatureContext) => Promise<Result<void>>;
   readonly repository: Pick<MessageRepository,
     'watchIndex' | 'putBookmark' | 'removeBookmark' | 'putBookmarkDetails' | 'renameTopic' | 'reorderTopics'>;
   readonly navigation: Pick<NavigationService, 'locate' | 'backfill' | keyof ReadingNavigation>;
@@ -107,4 +109,4 @@ export interface PanelServices {
 
 export type MountPanel = (
   root: ShadowRoot, conversationId: ConversationId, services: PanelServices, signal: AbortSignal,
-) => void;
+) => void | PanelController;

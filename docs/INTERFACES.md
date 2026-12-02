@@ -1,5 +1,9 @@
 # 共享接口 v1.1
 
+## 设置与工具增补
+
+扩展选项页通过 `FeatureDataService` 访问现有扩展来源的 TurnMap IndexedDB。设置按字段在事务内合并，`watchSettings` 交付初值和已提交变更。清空索引以会话 ID 限定范围，传入 null 表示全部会话。收藏、主题归属、模板与偏好独立保留。清空收藏只影响收藏记录。MyPrompts 使用既有 profile 模板库，编辑和删除必须提供上次读取的 updatedAt。旧模板默认未分类。导出分页复用仓库和 SearchService，每批绑定同一代次与修订，报告历史起点证据、索引覆盖和无法解析的目标。[增补类型](../src/shared/features.ts)
+
 编译器使用 [models.ts](../src/shared/models.ts)、[ports.ts](../src/shared/ports.ts) 和 [result.ts](../src/shared/result.ts)。模块从 `src/shared` 的类型入口导入。下列表格规定调用时序、持久化和失败语义。公共签名和本文由主控同步修改。
 
 ## 数据模型

@@ -80,6 +80,7 @@ export interface PromptTemplate {
   readonly id: string;
   readonly title: string;
   readonly body: string;
+  readonly category?: string;
   readonly createdAt: number;
   readonly updatedAt: number;
 }
