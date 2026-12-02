@@ -45,7 +45,7 @@ it('preserves multipart text, code, audio transcripts, attachment placeholders a
   const prompt = message('q', 'user', '', {
     metadata: { attachments: [{ id: 'file-123', name: 'diagram.png' }, { id: 'extra', name: 'table.csv' }] },
     content: { content_type: 'multimodal_text', parts: [
-      'before', { content_type: 'image_asset_pointer', asset_pointer: 'file-service://file-123', name: 'diagram.png' },
+      'before', { content_type: 'image_asset_pointer', asset_pointer: 'file-service://file-123' },
       { content_type: 'text', text: 'after' }, { content_type: 'audio_transcription', text: 'subtitle' },
     ] },
   });
@@ -55,6 +55,18 @@ it('preserves multipart text, code, audio transcripts, attachment placeholders a
     ['before\n[图片：diagram.png]\nafter\nsubtitle\n[附件：table.csv]', 'final'], ['  x();\n    y();', 'streaming'],
   ]);
   expect(parsed.omittedParts).toBe(2);
+});
+
+it('retains public progress before the final answer and withholds tool, analysis and hidden commentary', () => {
+  const note = message('public', 'assistant', 'I will check both dates.', { channel: 'commentary' });
+  const raw = tree(q, note, message('call', 'assistant', 'cmd', { channel: 'commentary', recipient: 'web.run' }),
+    message('analysis', 'assistant', 'internal', { channel: 'analysis' }),
+    message('thinking', 'assistant', 'internal', { channel: 'commentary', metadata: { reasoning_status: 'is_reasoning' } }),
+    message('masked', 'assistant', 'internal', { channel: 'commentary', metadata: { is_visually_hidden_reasoning_group: true } }),
+    message('instruction', 'user', 'internal', { metadata: { is_user_system_message: true } }), a);
+  expect(value(parseHistoryTranscript(raw, 'archive')).messages.map(m => m.messageId)).toEqual(['q', 'public', 'a']);
+  expect(parseHistoryTranscript(tree(q, message('mystery', 'assistant', 'unclassified', { channel: 'new-channel' }), a), 'archive'))
+    .toMatchObject(malformed);
 });
 
 it('rejects disconnected, foreign, cyclic and truncated data', () => {
@@ -138,7 +150,7 @@ it('discards an unfinished catalog on stalled pagination or server failure', asy
   localServer(url => url.pathname === catalogPath && url.searchParams.get('is_archived') === 'false' ?
     json({ items: first, total: 1 }) : json({ error: 'SENSITIVE_SERVER_MESSAGE' }, 429));
   const result = await createAccountHistory().list(controller().signal);
-  expect(result).toMatchObject(error('UNAVAILABLE'));
+  expect(result).toMatchObject(error('BUSY'));
   expect(JSON.stringify(result)).not.toContain('SENSITIVE_SERVER_MESSAGE');
   localServer(url => url.pathname === catalogPath ? json({ items: [], total: 0 }) :
     json({ items: [{ gizmo: { id: 'g-p-first' } }], cursor: 'repeated' }));
@@ -184,6 +196,14 @@ it('handles account login failures and in-flight cancellation without returning 
   expect(await pending).toMatchObject(error('ABORTED'));
 });
 
+it('reports rate limits for a selected conversation without requesting another endpoint', async () => {
+  const requests = localServer(() => json({ detail: 'private-site-response' }, 429));
+  const result = await createAccountHistory().read('example', controller().signal);
+  expect(result).toMatchObject(error('BUSY'));
+  expect(requests).toHaveBeenCalledTimes(2);
+  expect(JSON.stringify(result)).not.toContain('private-site-response');
+});
+
 function historyPage(messages: ReturnType<typeof message>[], older: string | null, newer: boolean) {
   return { conversation_id: 'example', title: 'Paginated', current_node: 'last', messages,
     page_info: { has_previous_page: older !== null, has_next_page: newer, start_cursor: older } };
@@ -218,4 +238,10 @@ it('refuses stale page boundaries, foreign detail records and unconfirmed cursor
   localServer(url => url.pathname === '/backend-api/conversation/example' ? json({}, 404) :
     json({ messages: [q, a], page_info: { has_previous_page: true, has_next_page: false } }));
   expect(await source.read('example', controller().signal)).toMatchObject(malformed);
+});
+
+it('accepts a verified tree from the alternate detail route when the singular endpoint is unavailable', async () => {
+  localServer(url => url.pathname === '/backend-api/conversation/example' ? json({}, 404) : json(tree(q, a)));
+  const transcript = value(await createAccountHistory().read('example', controller().signal));
+  expect(transcript.messages.map(row => row.messageId)).toEqual(['q', 'a']);
 });

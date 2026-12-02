@@ -36,6 +36,13 @@ const mediaLabels = new Map<string, string>([
 function bodyText(content: Record<string, unknown>, attachments: unknown) {
   const lines: string[] = [];
   const assets = new Set<string>();
+  const files = new Map<string, string>();
+  if (attachments != null && !Array.isArray(attachments)) return incomplete();
+  for (const file of attachments ?? []) {
+    if (!object(file)) return incomplete();
+    const name = file.name ?? file.filename;
+    if (textId(file.id) && textId(name)) files.set(file.id, name);
+  }
   let omittedParts = 0;
   function asset(label: string, name?: unknown) {
     lines.push('[' + label + (textId(name) ? '：' + name : '') + ']');
@@ -54,8 +61,10 @@ function bodyText(content: Record<string, unknown>, attachments: unknown) {
       }
       const label = mediaLabels.get(String(part.content_type));
       if (!label) return incomplete();
-      if (textId(part.asset_pointer)) assets.add(part.asset_pointer.replace(/^(?:file-service|sediment):\/\//u, ''));
-      asset(label, part.name);
+      const fileId = textId(part.asset_pointer) ? part.asset_pointer.replace(/^(?:file-service|sediment):\/\//u, '') : null;
+      if (fileId && assets.has(fileId)) continue;
+      if (fileId) assets.add(fileId);
+      asset(label, part.name ?? (fileId ? files.get(fileId) : null));
     }
   } else if (type === 'code' || type === 'audio_transcription') {
     if (typeof content.text !== 'string') return incomplete();
@@ -86,12 +95,19 @@ export function projectBranch(meta: ConversationMetadata, records: readonly unkn
     if (!object(message) || !object(message.author) || !textId(message.author.role)) return incomplete();
     const role = message.author.role;
     const details = object(message.metadata) ? message.metadata : {};
-    if (role !== 'user' && role !== 'assistant' || details.is_visually_hidden_from_conversation === true) continue;
+    if (details.is_visually_hidden_from_conversation === true || details.is_user_system_message === true ||
+      details.is_visually_hidden_reasoning_group === true || details.is_contextual_answers_system_message === true) continue;
+    if (role === 'tool' || role === 'system' || role === 'developer') continue;
+    if (role !== 'user' && role !== 'assistant') return incomplete();
     const channel = message.channel ?? details.channel;
-    if ((message.recipient != null && message.recipient !== 'all') || (channel != null && channel !== 'final')) continue;
+    if ((message.recipient != null && message.recipient !== 'all') || channel === 'analysis') continue;
     const content = message.content;
     if (!object(content)) return incomplete();
     if (hiddenTypes.has(String(content.content_type))) continue;
+    // An unaddressed commentary preamble can be a user-visible progress message.
+    // Commentary directed to a tool or marked as part of reasoning is not public.
+    if (channel === 'commentary' && details.reasoning_status === 'is_reasoning') continue;
+    if (channel != null && channel !== 'final' && channel !== 'commentary') return incomplete();
     if (!textId(message.id) || ids.has(message.id)) return incomplete();
     ids.add(message.id);
     const body = bodyText(content, details.attachments);

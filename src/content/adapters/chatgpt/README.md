@@ -16,6 +16,14 @@
 
 支持明确标记 user / assistant 的消息节点与轮次包装。身份取自站点提供的消息级 `data-message-id` 或无歧义的单个公开搜索消息 ID。同文不同 ID 保留，只有轮次序号、整轮 ID 或多个候选 ID 时等待可确认的消息身份。
 
+新版页面可在当前 `role="region"` 时间线中，通过 `data-response-body` 和 `data-user-message-bubble` 读取正文。部分回答会在 `data-chatgpt-search-message-ids` 中重复同一个 ID，可按同一条收录。多个不同 ID 仍需等待站点提供明确的消息身份。[公开 DOM 对照记录](https://github.com/JoonJ14/ai-conversation-navigator/blob/main/DOM-REFERENCE.md#chatgpt)
+
+## 账号目录与完整导出
+
+`createAccountHistory()` 在顶层 `chatgpt.com` 标签页内，按选项页请求读取当前登录工作区。普通和归档目录按偏移翻页，独立项目目录按游标翻页，全程按对话 ID 去重。站点返回 429 时报告 `BUSY`。中止、失效的登录和停滞的游标都有可区分的错误，调用方可以列出未能完成的读取。[账号目录格式](https://github.com/skillsynchq/txcript/blob/main/docs/formats/chatgpt.md) · [项目分页实例](https://github.com/netr0m/chatgpt-exporter/blob/main/chatgpt_client.py)
+
+`parseHistoryTranscript` 也可独立解析本机官方导出。它从 `current_node` 沿父链到根，仅交付当前分支公开的用户和助手消息。已确认的可见进度提示随正文保留。图片、音频等附件记录占位及数量，正文仍在生成时保留流式状态。文件内容格式未知、分支断链和未得到正文的空回答均返回错误。网站返回分段会话时逐页读取并复核最新窗口。[分段会话读取实例](https://github.com/skullboneslayer-sys/GPT-Navigator/blob/ed0f265f73e0b36789226d08870c3192560143e7/extension/history.js) · [公开进度消息](https://developers.openai.com/cookbook/articles/openai-harmony#preambles)
+
 [可见文本](../../extraction/text.ts) 保留 H1–H6 层级、代码块内容及缩进，并以占位文本表示附件或图片。调用 [extractMarkdownHeadings](../../extraction/headings.ts) 可从投影文本得到标题、层级和 UTF-16 起始偏移。文本遍历在接触后代文本前剪除隐藏、系统、工具、推理、编辑草稿及界面控件。附件仅使用可见标签或可访问名称。
 
 ## 标题目标与阅读位置
