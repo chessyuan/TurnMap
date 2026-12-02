@@ -14,6 +14,7 @@ export interface ExportEntry {
   state: ConversationMessage['state'] | null;
   text: string | null;
   heading?: MessageHeading;
+  headings?: readonly MessageHeading[];
   bookmark?: Bookmark;
   hit?: SearchHit;
 }
@@ -25,6 +26,7 @@ export interface ExportDocument {
   scope: ExportScope;
   coverage: IndexCoverage;
   entries: ExportEntry[];
+  bookmarks: readonly Bookmark[];
   topics: readonly TopicGroup[];
   unresolvedCount: number;
   completeness: string;
@@ -74,7 +76,8 @@ export async function collectExport(
   const revision = index.revision;
   const ordinals = new Map(index.items.map((item, i) => [item.messageId, i + 1]));
   const ref = (messageId: string): MessageRef => ({ conversationId, messageId });
-  let topics: readonly TopicGroup[] = [];
+  const marks = index.bookmarks ?? index.items.flatMap(item => item.bookmark ? [item.bookmark] : []);
+  let topics: readonly TopicGroup[] = scope.kind === 'conversation' ? index.topics ?? [] : [];
   let selected: Selection[];
   if (scope.kind === 'search') {
     selected = [];
@@ -89,8 +92,7 @@ export async function collectExport(
       cursor = result.value.nextCursor ?? undefined;
     } while (cursor);
   } else if (scope.kind === 'bookmarks') {
-    const bookmarks = index.bookmarks ?? index.items.flatMap(item => item.bookmark ? [item.bookmark] : []);
-    selected = bookmarks.map(bookmark => ({ target: { ...ref(bookmark.messageId),
+    selected = marks.map(bookmark => ({ target: { ...ref(bookmark.messageId),
       ...(bookmark.headingId !== undefined && { headingId: bookmark.headingId }) }, bookmark }));
   } else if (scope.kind === 'topics') {
     topics = (index.topics ?? []).filter(group => scope.topicId === undefined || group.id === scope.topicId);
@@ -124,10 +126,21 @@ export async function collectExport(
     const message = messages.get(entry.target.messageId);
     const body = message && entry.target.headingId !== undefined
       ? headingSection(message, entry.target.headingId) : { text: message?.text ?? null };
-    return { ...entry, ordinal: ordinals.get(entry.target.messageId) ?? null, role: message?.role ?? null,
+    return { ...entry, ...(entry.target.headingId === undefined && message?.headings && { headings: message.headings }),
+      ordinal: ordinals.get(entry.target.messageId) ?? null, role: message?.role ?? null,
       state: message?.state ?? null, ...body };
   });
   const unresolvedCount = entries.filter(entry => entry.text === null).length;
+  let annotationCoverage = '';
+  if (scope.kind === 'conversation') {
+    const missingMarks = marks.filter(mark => {
+      const message = messages.get(mark.messageId);
+      return !message || (mark.headingId !== undefined && !message.headings?.some(h => h.id === mark.headingId));
+    });
+    const missingMembers = new Set(topics.flatMap(topic => topic.messageIds).filter(id => !messages.has(id)));
+    annotationCoverage = '附带 ' + marks.length + ' 个收藏和 ' + topics.length + ' 个主题，其中 ' +
+      missingMarks.length + ' 个收藏目标、' + missingMembers.size + ' 条主题成员消息无法在本次正文中定位。';
+  }
   const { generation, loadedCount, indexedCount, pendingCount, failedCount, historyStartReached, messageCount } = after.value;
   const coverage = { conversationId, revision, generation, messageCount, loadedCount, indexedCount, pendingCount,
     failedCount, historyStartReached };
@@ -135,8 +148,10 @@ export async function collectExport(
     historyStartReached ? '已观测到对话开头。' : '尚未确认对话开头，更早的消息可能尚未加载。',
     '本地已收录 ' + loadedCount + ' 条消息，全文索引已完成 ' + indexedCount + ' 条，待处理 ' + pendingCount + ' 条，失败 ' + failedCount + ' 条。',
     '本次导出 ' + entries.length + ' 个条目，其中 ' + unresolvedCount + ' 个目标缺少可确认的正文。',
-    '范围限于本次修订中已观测的内容。',
-  ].join(' ');
+    annotationCoverage,
+    '数据来源为本次修订中已观测的页面内容，未加载的消息或其他对话分支可能尚未收录。',
+  ].filter(Boolean).join(' ');
+  const bookmarks = scope.kind === 'conversation' || scope.kind === 'bookmarks' ? marks : [];
   return { ok: true, value: { schemaVersion: 1, exportedAt: new Date().toISOString(), conversation: index.metadata,
-    scope, coverage, entries, topics, unresolvedCount, completeness } };
+    scope, coverage, entries, bookmarks, topics, unresolvedCount, completeness } };
 }

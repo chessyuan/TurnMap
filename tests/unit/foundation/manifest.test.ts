@@ -7,6 +7,8 @@ describe('extension manifest', () => {
     expect(manifest.manifest_version).toBe(3);
     expect(manifest.version).toBe(project.version);
     expect(manifest.background.service_worker).toBe('background.js');
+    expect(manifest.options_ui).toEqual({ page: 'options.html', open_in_tab: true });
+    expect(manifest.action.default_title).toContain('设置');
   });
 
   it('injects only into the ChatGPT top-level page in an isolated world', () => {

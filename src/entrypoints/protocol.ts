@@ -1,19 +1,23 @@
 import type {
   Bookmark, BookmarkUpdate, ConversationIndex, ConversationMessage, ConversationSnapshot,
   ErrorCode, IndexSummary, MessagePage, MessagePageRequest, MessageRef, SearchPage, SearchQuery,
-  TurnMapError,
+  TurnMapError, TurnMapSettings,
 } from '../shared';
 
 export const OPEN_DATABASE = 'turnmap/v1/open-database';
 export const DATA_REQUEST = 'turnmap/v1/data';
 export const CANCEL_REQUEST = 'turnmap/v1/cancel';
 export const INDEX_PORT = 'turnmap/v1/index';
+export const SETTINGS_PORT = 'turnmap/v1/settings';
+export const OPEN_OPTIONS = 'turnmap/v1/open-options';
+export const READ_CONTEXT = 'turnmap/v1/read-context';
 
 export interface DatabaseReady {
   version: number;
   bookmarkDetails: boolean;
   renameTopic: boolean;
   reorderTopics: boolean;
+  settings?: TurnMapSettings;
 }
 
 /** JSON payload and success value for each internal Worker operation. */

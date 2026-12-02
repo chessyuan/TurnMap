@@ -46,9 +46,8 @@ h3 { font-size: 16px; }
 #feature-view { min-width: 0; display: grid; gap: 16px; }
 .group, .prompt-card { background: var(--surface); border: 1px solid var(--rule); padding: 18px 23px; border-radius: 13px; min-width: 0; }
 .group h2 { margin-bottom: 7px; }
-.field, .operation, .tm-export .row { display: grid; grid-template-columns: minmax(0,1fr) minmax(146px, auto); gap: 16px; align-items: center; min-height: 56px; padding-block: 9px; }
-.field + .field, .operation, .tm-export .row + .row { border-top: 1px solid var(--rule); }
-.tm-export .row :is(select,input) { max-width: min(100%, 330px); }
+.field, .operation { display: grid; grid-template-columns: minmax(0,1fr) minmax(146px, auto); gap: 16px; align-items: center; min-height: 56px; padding-block: 9px; }
+.field + .field, .operation { border-top: 1px solid var(--rule); }
 .tm-export [role=status]:not(:empty) { margin-top: 10px; }
 .field-text { min-width: 0; display: grid; gap: 3px; }
 .field-label { font-size: 14px; font-weight: 550; }
@@ -101,7 +100,7 @@ button.danger { color: var(--danger); border-color: var(--danger); }
   .group, .prompt-card { padding: 15px; }
 }
 @media (max-width: 440px) {
-  .field, .operation, .editor .field, .tm-export .row { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .field, .operation, .editor .field { grid-template-columns: minmax(0, 1fr); gap: 6px; }
   .field select, .field input:not(.switch) { justify-self: stretch; width: 100%; max-width: none; }
   .field:has(.switch) { grid-template-columns: minmax(0, 1fr) auto; }
   .operation button { justify-self: start; }

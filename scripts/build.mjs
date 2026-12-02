@@ -9,6 +9,7 @@ await build({
   entryPoints: {
     background: 'src/entrypoints/background.ts',
     content: 'src/entrypoints/content.ts',
+    options: 'src/options/index.ts',
   },
   outdir: 'dist',
   bundle: true,
@@ -17,4 +18,8 @@ await build({
   target: 'es2022',
   logLevel: 'info',
 });
-await copyFile(new URL('manifest.json', root), new URL('dist/manifest.json', root));
+await Promise.all([
+  copyFile(new URL('manifest.json', root), new URL('dist/manifest.json', root)),
+  copyFile(new URL('src/options/index.html', root), new URL('dist/options.html', root)),
+  copyFile(new URL('src/options/styles.css', root), new URL('dist/options.css', root)),
+]);

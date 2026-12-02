@@ -15,6 +15,7 @@ flowchart LR
     D <-->|索引、搜索、收藏、主题| B
     B <-->|Chrome runtime 消息与端口| W["B · Worker 仓库"]
     W <-->|事务| DB[("扩展 IndexedDB")]
+    O["扩展设置页 · 导出 / MyPrompts / 数据管理"] <-->|B 的 FeatureDataService| DB
 ```
 
 | 目录 | 职责与边界 |
@@ -25,11 +26,12 @@ flowchart LR
 | `src/background/database/`、`src/shared/indexing/`、`src/shared/search/` | B 负责数据库、事务、索引投影、全文检索、收藏和主题。 |
 | `src/content/ui/rail/`、`src/content/ui/preview/` | C 渲染刻度与预览，跟踪阅读位置，调用统一定位服务。 |
 | `src/content/ui/toc/`、`src/content/ui/panel/`、`src/content/ui/bookmarks/` | D 在扩展 Shadow Root 内渲染目录与抽屉，通过 PanelServices 访问业务数据。 |
+| `src/options/`、`src/content/ui/settings/`、`src/content/ui/export/`、`src/content/ui/prompts/` | 独立扩展页装配设置、导出、MyPrompts 和数据管理，通过 FeatureDataService 访问同一仓库。 |
 
 ## 扩展上下文
 
 - Manifest V3 只向 `https://chatgpt.com/*` 顶层页面的隔离世界注入脚本。在整个来源加载，便于处理 SPA 从首页进入会话。会话适配以稳定的 `/c/<id>` 为入口。扩展无需额外 API 权限。
-- 内容脚本中直接使用 IndexedDB 会落到宿主页面的存储语境。TurnMap 把数据库放在扩展 Service Worker，消息只在本扩展内部流动。文本留在当前浏览器 profile，搜索范围限定到指定会话。[Chrome 存储与来源](https://developer.chrome.com/docs/extensions/develop/concepts/storage-and-cookies)
+- 内容脚本中直接使用 IndexedDB 会落到宿主页面的存储语境。TurnMap 由 Worker 和选项页在扩展来源打开同一个数据库。文本留在当前浏览器 profile，搜索范围限定到指定会话。[Chrome 存储与来源](https://developer.chrome.com/docs/extensions/develop/concepts/storage-and-cookies)
 - 一次性读写使用 `runtime.sendMessage`，索引订阅使用 `runtime.connect`。Worker 检查内部消息的发送方、来源和请求格式，转调 B 的数据服务。客户端按请求 ID 转发取消，将传输用的 `null` 还原为无返回值的成功结果。索引端口重连后从数据库读取当前修订。[Chrome 消息协议](https://developer.chrome.com/docs/extensions/develop/concepts/messaging)
 - 主控在会话切换时先中止旧会话的控制器和订阅，再为新会话创建 capture、面板和监听。用户取消历史补全只终止该次运行。Worker 可在请求间重启，跨请求的一致性依赖已提交数据。
 
@@ -42,10 +44,13 @@ flowchart LR
 | `bookmarks` | `[conversationId, messageId]` | 每条消息最多一条收藏，含备注和时间。 |
 | `headingBookmarks` | `[conversationId, messageId, headingId]` | 同一回答可以分别收藏多个标题。标题与消息收藏均支持备注和标签。 |
 | `topicGroups` | `[conversationId, id]` | 会话内的主题组，M1 用于主题抽屉。 |
-| `promptTemplates` | `id` | 当前扩展 profile 的提示词模板，供后续里程碑使用。 |
+| `promptTemplates` | `id` | MyPrompts 个人提示词，包含标题、正文、分类与更新时间。 |
+| `profileSettings` | 独立记录键 | 全局偏好与清理索引的时间界线。 |
 
 数据库名为 `turnmap`。v2 增加本地搜索索引、进度及恢复所需的记录，v3 增加独立的标题收藏。快照、收藏和主题的变更与会话修订号一起提交，索引订阅在提交后更新。抽屉从同一投影读取有序消息、标题、收藏和主题，正文按需分页。[数据层与迁移](../src/background/database/README.md)
 
 ## 构建与验证
 
-TypeScript 开启 strict、精确可选属性和索引访问检查。esbuild 将两个入口分别打为本地自包含的经典脚本，并把根 manifest 原样复制到 `dist/`。Vitest 检查基础约束，Playwright 在专用持久 Chromium 中加载构建产物。源码入口、数据结构及权限范围的变更由主控整合。[Playwright 扩展测试](https://playwright.dev/docs/chrome-extensions)
+0.2 的选项页通过 manifest 的 `options_ui` 声明。插件图标和抽屉都可以打开该页。选项页处于扩展来源，直接通过 B 的 `openDataService()` 复用同一 v4 IndexedDB。跨连接通知在事务提交后发送。Worker 通过内部端口把最新偏好提供给聊天页，两侧使用同一套主题和角色设置。站点页面不能调用选项页的数据清理接口。导出在选项页内分页读取本地仓库和 SearchService，在确认代次与修订一致后生成下载。
+
+TypeScript 开启 strict、精确可选属性和索引访问检查。esbuild 将内容脚本、Worker 和选项页入口打包，并将页面 HTML、样式和 manifest 复制到 `dist/`。Vitest 检查模块契约，Playwright 在专用持久 Chromium 中加载构建产物。[Playwright 扩展测试](https://playwright.dev/docs/chrome-extensions)

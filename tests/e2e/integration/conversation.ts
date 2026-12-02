@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Page } from '@playwright/test';
+import { expect } from '../../support/extension';
 
 export const question = '怎样验证这次发布？';
 export const secondQuestion = '谁负责复核？';
@@ -30,4 +31,22 @@ export async function openConversation(page: Page, id: string, initialArticles =
   }));
   await page.goto(url(id));
   await button(page, '打开对话导航').click();
+}
+
+export async function openHeadings(page: Page) {
+  await page.locator('#feed').evaluate(el => { el.scrollTop = 0; });
+  await tab(page, '目录').click();
+  const body = page.getByRole('tabpanel');
+  const questionToggle = body.getByRole('button', { name: '展开 ' + question, exact: true });
+  await expect(button(page, '定位到 ' + question)).toHaveAttribute('aria-current', 'location');
+  if (await questionToggle.count()) await questionToggle.click();
+  await expect(body.getByRole('button', { name: /^定位到 发布计划/ })).toBeVisible();
+  const answerToggle = body.getByRole('button', { name: /^展开 发布计划/ });
+  if (await answerToggle.count()) await answerToggle.click();
+  await expect(button(page, '定位到 ' + heading).first()).toBeVisible();
+  const h2Toggle = button(page, '展开 ' + heading);
+  if (await h2Toggle.count()) await h2Toggle.click();
+  const jumps = button(page, '定位到 ' + heading);
+  await expect(jumps).toHaveCount(2);
+  return jumps;
 }

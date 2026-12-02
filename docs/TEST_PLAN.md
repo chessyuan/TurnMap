@@ -17,7 +17,7 @@ npm run test:e2e
 | --- | --- | --- |
 | TypeScript | 生产代码与测试分别通过 strict 配置。类型断言锁定快照输入、索引订阅、搜索和补全返回类型。 | 跨模块签名兼容。 |
 | Vitest | manifest 声明 MV3、版本和脚本正确，注入范围限定，宿主重复挂载复用同一 Shadow Root，数据库重开保留记录且打开失败返回结构化错误。 | Node 单测使用 happy-dom 和 fake-indexeddb 夹具。 |
-| 构建 | esbuild 打包两个入口，dist 包含 manifest.json、content.js、background.js。 | 产物可供 Chromium 加载。 |
+| 构建 | esbuild 打包内容脚本、后台 Worker 和独立设置页。dist 包含 manifest.json、content.js、background.js、options.html、options.js 和 options.css。 | 产物可供 Chromium 加载。 |
 | Playwright | 在浏览器版本页核对实际启动参数，加载真实 dist，在拦截的 ChatGPT URL 上触发正常注入。确认一个 open Shadow Root、真实扩展 Worker、当前数据库版本、消息与标题收藏的复合主键。检查网站来源没有 TurnMap 库，另一个来源没有扩展宿主。 | 浏览器、扩展和 IndexedDB 真实运行，站点 HTML 是本地合成页。 |
 
 在 `tests/e2e/<模块>/` 中使用 `tests/support/extension.ts` 导出的 test/expect 和 page/context 夹具。HTTP(S) 默认拦截，测试通过 page.route 提供自己的 HTML。浏览器以专用持久目录、强制安全参数、单 worker 和零重试运行。出现浏览器启动或登录错误时停止并报告。详见[项目规则](../AGENTS.md)。
@@ -46,3 +46,13 @@ npm run test:e2e
 ### 2026-12-02 面板集成结果
 
 `integration/panel` 的依赖安装、严格类型检查、构建、79 项 Vitest 和 36 项 Playwright 全部通过。6 项整包用例覆盖同名标题的精确跳转与阅读高亮、带标签的独立收藏、主题改名排序、SPA 换页隔离、历史补入后检索，以及同一打开页面在 Worker 重启后继续接收写入与索引更新。面板在 320×568、568×320、768×1024 和 1440×900 四种尺寸下通过布局检查。登录态 ChatGPT 页面兼容性待单独实测。
+
+## 设置与工具验收
+
+`npm run test:e2e -- tests/features` 从打包扩展验证四个设置分区。使用同一专用 profile 中的真实 IndexedDB 和本地 ChatGPT 页面夹具。清理数据用例仅操作此测试 profile。
+
+- 从聊天抽屉打开扩展设置，切换轨道显示、位置、主题、角色、密度和预览，核对当前聊天的即时变化。更改快捷键、重载设置页并实际触发搜索。分别检查桌面与窄屏布局。
+- 在聊天页收藏一条消息并完成搜索，从「导出搜索结果」打开导出页面，核对下载文件里的会话、角色、正文、范围和历史起点。在单测中覆盖独立标题收藏、分页和读取期间修订变化。
+- 保存、编辑、分类筛选、搜索和复制提示词。分别取消、确认清理当前索引，检查另一个会话；再清理全部索引、清理收藏，逐步核对收藏和提示词。独立验证旧库升级、并发编辑和跨选项页同步。
+
+2026-12-02，0.2.0 从锁文件安装、严格类型检查和 MV3 构建通过。97 项 Vitest 和 48 项 Chromium Playwright 测试全部通过。实际下载的收藏文件中，同名标题只导出所选的小节。从 Chrome 注册的选项页直接进入数据管理时，需要先选定会话才能清理该会话的索引。已检查 1280 和 360 像素宽的设置页截图，四个分区也通过 320 像素宽度检查。本轮沿用本地页面夹具，登录态 ChatGPT 兼容性另行验收。

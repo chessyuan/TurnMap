@@ -1,6 +1,7 @@
 import { DATA_VERSION, openDataService } from '../background/database';
 import type { MessageRepository, Result, SearchService } from '../shared';
-import { CANCEL_REQUEST, DATA_REQUEST, INDEX_PORT, OPEN_DATABASE, failure, type DataCall, type DatabaseReady } from './protocol';
+import { CANCEL_REQUEST, DATA_REQUEST, INDEX_PORT, OPEN_DATABASE, OPEN_OPTIONS, READ_CONTEXT, SETTINGS_PORT, failure, type DataCall, type DatabaseReady } from './protocol';
+import { openFeaturePage } from './options-link';
 
 type DataService = MessageRepository & SearchService;
 
@@ -51,8 +52,11 @@ async function handle(call: DataCall | undefined, signal: AbortSignal): Promise<
   if (signal.aborted) return failure('ABORTED', 'Request cancelled.');
   const data: DataService = result.value;
   if (!call) {
+    const settings = await result.value.getSettings(signal);
+    if (!settings.ok) return settings;
     const ready: DatabaseReady = {
       version: DATA_VERSION,
+      settings: settings.value,
       bookmarkDetails: typeof data.putBookmarkDetails === 'function',
       renameTopic: typeof data.renameTopic === 'function',
       reorderTopics: typeof data.reorderTopics === 'function',
@@ -79,7 +83,12 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, respond) => {
     void handle(undefined, new AbortController().signal).then(respond);
     return true;
   }
-  if (!raw || typeof raw !== 'object' || !('channel' in raw) || !('id' in raw) || typeof raw.id !== 'string') return;
+  if (!raw || typeof raw !== 'object' || !('channel' in raw)) return;
+  if (raw.channel === OPEN_OPTIONS && 'section' in raw) {
+    void openFeaturePage(raw.section, 'context' in raw ? raw.context : null).then(respond);
+    return true;
+  }
+  if (!('id' in raw) || typeof raw.id !== 'string') return;
   const key = JSON.stringify([sender.tab?.id, sender.documentId, raw.id]);
   if (raw.channel === CANCEL_REQUEST) {
     running.get(key)?.abort();
@@ -101,20 +110,21 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, respond) => {
 });
 
 chrome.runtime.onConnect.addListener(port => {
-  if (port.name !== INDEX_PORT || !fromChat(port.sender)) { port.disconnect(); return; }
+  if ((port.name !== INDEX_PORT && port.name !== SETTINGS_PORT) || !fromChat(port.sender)) { port.disconnect(); return; }
   const ctrl = new AbortController();
   port.onDisconnect.addListener(() => ctrl.abort());
   const subscribe = async (id: unknown) => {
     port.onMessage.removeListener(subscribe);
     try {
-      if (typeof id !== 'string' || !id.trim()) {
-        port.postMessage(failure('INVALID_INPUT', 'Missing conversation ID.'));
-        return;
-      }
       const result = await database();
       if (ctrl.signal.aborted) return;
       if (!result.ok) { port.postMessage(result); return; }
-      for await (const next of result.value.watchIndex(id, ctrl.signal)) {
+      if (port.name === INDEX_PORT && (typeof id !== 'string' || !id.trim())) {
+        port.postMessage(failure('INVALID_INPUT', 'Missing conversation ID.'));
+        return;
+      }
+      const stream = port.name === SETTINGS_PORT ? result.value.watchSettings(ctrl.signal) : result.value.watchIndex(id as string, ctrl.signal);
+      for await (const next of stream) {
         if (ctrl.signal.aborted) return;
         port.postMessage(next);
         if (!next.ok) return;
@@ -127,4 +137,10 @@ chrome.runtime.onConnect.addListener(port => {
     }
   };
   port.onMessage.addListener(subscribe);
+});
+
+chrome.action.onClicked.addListener(async tab => {
+  const context = tab.id === undefined ? null :
+    await chrome.tabs.sendMessage(tab.id, READ_CONTEXT, { frameId: 0 }).catch(() => null);
+  await openFeaturePage('settings', context);
 });

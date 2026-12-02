@@ -1,11 +1,28 @@
 import { createChatGPTAdapter } from '../content/adapters/chatgpt';
 import { mountPanel } from '../content/ui/panel';
 import { mountRail } from '../content/ui/rail';
-import type { Result } from '../shared';
+import { DEFAULT_SETTINGS, type PanelController, type Result, type TurnMapSettings } from '../shared';
 import { ensureHost } from '../ui/host';
 import { createDataClient } from './data-client';
 import { createNavigation } from './navigation';
-import { OPEN_DATABASE, type DatabaseReady } from './protocol';
+import { watchSettings } from './index-feed';
+import { requestOptions } from './options-link';
+import { OPEN_DATABASE, READ_CONTEXT, type DatabaseReady } from './protocol';
+
+function railPreferences(s: TurnMapSettings) {
+  return { side: s.side, hidden: !s.railVisible, theme: s.theme, messageRole: s.messageRole,
+    density: s.density, previewEnabled: s.previewEnabled, previewLength: s.previewLength };
+}
+
+function shortcut(event: KeyboardEvent) {
+  if (event.defaultPrevented || event.repeat || event.isComposing || event.getModifierState('AltGraph') ||
+    event.composedPath().some(node => node instanceof HTMLElement &&
+      (node.isContentEditable || node.matches('input, textarea, select, [role="textbox"]')))) return null;
+  const value = event.code.match(/^(?:Key([A-Z])|Digit([0-9]))$/u);
+  const key = value?.[1] ?? value?.[2] ?? event.key.toUpperCase();
+  if (!/^[A-Z0-9]$/u.test(key) || !(event.ctrlKey || event.altKey || event.metaKey)) return null;
+  return [event.ctrlKey && 'Ctrl', event.altKey && 'Alt', event.shiftKey && 'Shift', event.metaKey && 'Meta', key].filter(Boolean).join('+');
+}
 
 async function start() {
   const ready: Result<DatabaseReady> = await chrome.runtime.sendMessage(OPEN_DATABASE);
@@ -13,6 +30,11 @@ async function start() {
   const data = createDataClient(ready.value);
   const adapter = createChatGPTAdapter(document);
   const host = ensureHost(document);
+  let settings = ready.value.settings ?? DEFAULT_SETTINGS;
+  let settingsLife: AbortController | undefined;
+  let currentPanel: PanelController | undefined;
+  let currentRail: ReturnType<typeof mountRail> | undefined;
+  let currentId: string | undefined;
   let lastPath: string | undefined;
   let session: AbortController | undefined;
   let timer: number | undefined;
@@ -21,15 +43,18 @@ async function start() {
     if (lastPath === location.pathname) return;
     lastPath = location.pathname;
     session?.abort();
+    currentPanel = currentRail = currentId = undefined;
     session = new AbortController();
     const { signal } = session;
     void adapter.currentConversation(signal).then(async page => {
       if (signal.aborted || !page.ok || !page.value) return;
       const id = page.value.conversationId;
+      currentId = id;
       const navigation = createNavigation(id, adapter, data);
-      const services = { repository: data, search: data, navigation };
-      mountRail(host, id, services, signal);
-      mountPanel(host, id, services, signal);
+      const services = { repository: data, search: data, navigation, openOptions: requestOptions };
+      currentRail = mountRail(host, id, services, signal, railPreferences(settings));
+      currentPanel = mountPanel(host, id, services, signal) || undefined;
+      currentPanel?.setPreferences(settings);
       const result = await navigation.capture(id, signal);
       if (!signal.aborted && !result.ok && result.error.code !== 'CONVERSATION_CHANGED') {
         console.warn('TurnMap capture stopped', result.error.code);
@@ -41,12 +66,42 @@ async function start() {
   const pageNavigation = (window as Window & { navigation?: EventTarget }).navigation;
   pageNavigation?.addEventListener('currententrychange', refresh);
   window.addEventListener('popstate', refresh);
+  chrome.runtime.onMessage.addListener((message, sender, respond) => {
+    if (sender.id === chrome.runtime.id && message === READ_CONTEXT) {
+      void adapter.currentConversation().then(page => respond(page.ok && page.value ? { conversationId: page.value.conversationId } : {}));
+      return true;
+    }
+  });
+  document.addEventListener('keydown', event => {
+    const chord = shortcut(event);
+    if (!chord) return;
+    if (chord === settings.openSearchShortcut && currentPanel) {
+      event.preventDefault(); currentPanel.openSearch();
+    } else if (chord === settings.openSettingsShortcut) {
+      event.preventDefault(); void requestOptions('settings', currentId ? { conversationId: currentId } : {});
+    }
+  });
+  async function followSettings(signal: AbortSignal) {
+    for await (const result of watchSettings(signal)) {
+      if (signal.aborted || !result.ok) return;
+      settings = result.value;
+      currentRail?.setPreferences(railPreferences(settings));
+      currentPanel?.setPreferences(settings);
+    }
+  }
   const resume = () => {
     refresh();
+    if (!settingsLife && ready.value.settings) {
+      settingsLife = new AbortController();
+      void followSettings(settingsLife.signal);
+    }
     if (!pageNavigation && timer === undefined) timer = window.setInterval(refresh, 500);
   };
   window.addEventListener('pagehide', () => {
     session?.abort();
+    settingsLife?.abort();
+    settingsLife = undefined;
+    currentPanel = currentRail = currentId = undefined;
     lastPath = undefined;
     window.clearInterval(timer);
     timer = undefined;

@@ -1,4 +1,5 @@
 import type { ExportDocument, ExportEntry } from './document';
+import type { Bookmark } from '../../../shared';
 
 export type ExportFormat = 'markdown' | 'json' | 'html';
 const labels = { conversation: '已收录的整段对话', bookmarks: '收藏节点', topics: '主题', search: '搜索结果' };
@@ -8,7 +9,8 @@ const md = (text: string) => html(line(text)).replace(/([\\*_[\]#|])/gu, '\\$1')
 
 function entryTitle(entry: ExportEntry) {
   const role = entry.role === 'user' ? '用户' : entry.role === 'assistant' ? 'AI' : '已保存节点';
-  return [entry.ordinal === null ? '' : '第 ' + entry.ordinal + ' 条', role, entry.heading?.text].filter(Boolean).join(' · ');
+  return [entry.ordinal === null ? entry.target.messageId : '第 ' + entry.ordinal + ' 条',
+    role, entry.heading?.text ?? entry.target.headingId].filter(Boolean).join(' · ');
 }
 
 function scopeTitle(doc: ExportDocument) {
@@ -21,10 +23,25 @@ function topicLine(doc: ExportDocument, ids: readonly string[]) {
   return ids.map(id => ordinals.get(id) ? '第 ' + ordinals.get(id) + ' 条' : id).join('、');
 }
 
+function bookmarkLine(entries: ReadonlyMap<string, ExportEntry>, mark: Bookmark) {
+  const entry = entries.get(mark.messageId);
+  const heading = mark.headingId === undefined ? '' : entry?.headings?.find(h => h.id === mark.headingId)?.text ?? mark.headingId;
+  return [entry ? entryTitle(entry) : mark.messageId, heading, mark.note,
+    mark.tags?.length ? '标签 ' + mark.tags.join('、') : ''].filter(Boolean).join(' · ');
+}
+
+function allBookmarkLines(doc: ExportDocument) {
+  if (doc.scope.kind !== 'conversation') return [];
+  const entries = new Map(doc.entries.map(entry => [entry.target.messageId, entry]));
+  return doc.bookmarks.map(mark => bookmarkLine(entries, mark));
+}
+
 function markdown(doc: ExportDocument) {
   const rows = ['# ' + md(doc.conversation.title || 'TurnMap 对话'), '', md(scopeTitle(doc)), '',
     '导出时间 ' + doc.exportedAt + ' · 修订 ' + doc.coverage.revision, '', '**数据完整性**　' + doc.completeness];
   for (const topic of doc.topics) rows.push('', '## 主题 · ' + md(topic.title), '', md(topicLine(doc, topic.messageIds) || '空主题'));
+  const bookmarks = allBookmarkLines(doc);
+  if (bookmarks.length) rows.push('', '## 收藏', '', ...bookmarks.map(text => '- ' + md(text)));
   for (const entry of doc.entries) {
     rows.push('', '## ' + md(entryTitle(entry)), '');
     if (entry.bookmark?.note) rows.push('备注　' + md(entry.bookmark.note), '');
@@ -47,6 +64,9 @@ function htmlDocument(doc: ExportDocument) {
   for (const topic of doc.topics) {
     blocks.push('<section><h2>主题 · ' + html(topic.title) + '</h2><p>' + html(topicLine(doc, topic.messageIds) || '空主题') + '</p></section>');
   }
+  const bookmarks = allBookmarkLines(doc);
+  if (bookmarks.length) blocks.push('<section><h2>收藏</h2><ul>' +
+    bookmarks.map(text => '<li>' + html(text) + '</li>').join('') + '</ul></section>');
   for (const entry of doc.entries) {
     blocks.push('<article><h2>' + html(entryTitle(entry)) + '</h2>');
     if (entry.bookmark?.note) blocks.push('<p>备注　' + html(entry.bookmark.note) + '</p>');
