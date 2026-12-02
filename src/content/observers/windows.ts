@@ -33,7 +33,7 @@ class WindowTracker {
     const rows = this.reader.read(root, visible);
     if (!rows.length && this.seen.size && this.previous?.metadata.title === metadata.title) return true;
     const historyStartReached = atStart(root, rows[0], visible);
-    const branchSwitch = this.branches.inspect(rows, historyStartReached);
+    const branchSwitch = this.branches.inspect(rows, historyStartReached, root);
     if (branchSwitch) {
       this.seen.clear();
       this.positions = new WeakMap();

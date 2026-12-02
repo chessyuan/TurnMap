@@ -156,3 +156,43 @@ it('scopes the localized version control to the question on which the site displ
   thread().replaceChildren(...separate('q-alt', 'a-alt'));
   expect((await stream.next()).branchSwitch).toMatchObject({ previousMessageId: 'q', nextMessageId: 'q-alt' });
 });
+
+/** Public virtualizer rows contain two real search units and both articles share the site's turn key. */
+function virtualRound(id: string, count?: string) {
+  const shell = document.createElement('div'), row = document.createElement('div');
+  shell.append(row);
+  for (const [i, role] of (['user', 'assistant'] as const).entries()) {
+    const article = document.createElement('article'); article.dataset.turnKey = 'turn-' + id;
+    const unit = document.createElement('div');
+    unit.dataset.chatgptSearchUnitKey = 'turn-' + id + ':' + i + ':' + role;
+    unit.dataset.chatgptSearchMessageIds = role === 'user' ? id : id + '-a';
+    unit.innerHTML = role === 'user' ? '<div data-user-message-bubble="true">重复的提问</div>' : '<div data-response-body>回答</div>';
+    if (role === 'user' && count) {
+      const [index, total] = count.split('/').map(Number);
+      const actions = document.createElement('div');
+      actions.innerHTML = '<button aria-label="Edit message">编辑</button><button aria-label="Previous version">上一版本</button>' +
+        '<span>' + count + '</span><button aria-label="Next version">下一版本</button>';
+      actions.querySelector<HTMLButtonElement>('[aria-label="Previous version"]')!.disabled = index === 1;
+      actions.querySelector<HTMLButtonElement>('[aria-label="Next version"]')!.disabled = index === total;
+      unit.append(actions);
+    }
+    article.append(unit); row.append(article);
+  }
+  return shell;
+}
+
+it('restores a known native version when virtualization removes the preceding turn and its mounting slots in one frame', async () => {
+  const p7 = virtualRound('p7'), original = virtualRound('old', '1 / 1');
+  thread().append(p7, original, virtualRound('tail1'), virtualRound('tail2'));
+  const stream = observe(); await stream.next();
+  const edit = original.querySelector<HTMLButtonElement>('[aria-label="Edit message"]')!;
+  edit.click(); edit.textContent = 'Save & Submit'; edit.setAttribute('aria-label', 'Save & Submit'); edit.click();
+  const changed = virtualRound('edit1', '2 / 2');
+  thread().replaceChildren(virtualRound('p7'), changed);
+  expect((await stream.next()).branchSwitch).toMatchObject({ previousMessageId: 'old', nextMessageId: 'edit1' });
+  thread().append(virtualRound('follow1')); await stream.next();
+  changed.querySelector<HTMLButtonElement>('[aria-label="Previous version"]')!.click();
+  // The new first mounted row has no preceding sibling. The old action's mounted parent and neighbor both detach.
+  thread().replaceChildren(virtualRound('old', '1 / 2'), virtualRound('tail1'), virtualRound('tail2'));
+  expect((await stream.next()).branchSwitch).toEqual({ previousMessageId: 'edit1', nextMessageId: 'old' });
+});

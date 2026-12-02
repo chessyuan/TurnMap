@@ -21,11 +21,26 @@ interface Intent {
   target: Slot;
   previousIds: Set<string>;
   mounts: { parent: Element; before: Element | null }[];
+  version: boolean;
   editing: boolean;
   expires: number;
 }
 
 interface AnswerSlot { id: string; unit: string | null }
+
+type Families = Map<string, Set<string>>;
+const confirmed = new WeakMap<Element, { conversation: string; families: Families }>();
+
+function rememberSiblings(families: Families, from: string, to: string) {
+  const family = families.get(from) ?? new Set([from]);
+  const other = families.get(to);
+  if (other === family) return;
+  for (const id of other ?? [to]) {
+    family.add(id);
+    families.set(id, family);
+  }
+  families.set(from, family);
+}
 
 /** Keep evidence from before React removes an editor or a selected version's body. */
 export class BranchTracker {
@@ -71,7 +86,7 @@ export class BranchTracker {
       for (let el: Element | null = shell; el?.parentElement && root?.contains(el) && el !== root; el = el.parentElement) {
         mounts.push({ parent: el.parentElement, before: el.previousElementSibling });
       }
-      this.intent = { target: scope[0]!, mounts, previousIds: new Set(this.rows.map(row => row.id)),
+      this.intent = { target: scope[0]!, mounts, version, previousIds: new Set(this.rows.map(row => row.id)),
         editing: edit, expires: edit ? Infinity : Date.now() + 30_000 };
     };
     const submit = (event: Event) => {
@@ -109,12 +124,16 @@ export class BranchTracker {
     return !!child && child.previousElementSibling === mount.before;
   }
 
-  inspect(rendered: RenderedMessage[], atStart: boolean): Switch | undefined {
+  inspect(rendered: RenderedMessage[], atStart: boolean, root: Element): Switch | undefined {
     const rows: Slot[] = rendered.map(row => {
       const shell = row.element.closest(shellSelector) ?? row.element;
       return { id: row.message.messageId, role: row.message.role, node: row.element, shell, position: row.position };
     });
     if (!rows.length) return;
+    const conversation = rendered[0]!.message.conversationId;
+    const prior = confirmed.get(root);
+    const families = prior?.conversation === conversation ? prior.families : new Map<string, Set<string>>();
+    if (prior?.families !== families) confirmed.set(root, { conversation, families });
     const previous = new Map(this.rows.map(row => [row.id, row]));
     const visible = new Set(rows.map(row => row.id));
     const answers = new Map<string, AnswerSlot>();
@@ -127,7 +146,8 @@ export class BranchTracker {
     }
     for (const [key, group] of grouped) {
       const [q, a] = group;
-      if (group.length !== 2 || q?.role !== 'user' || a?.role !== 'assistant' || q.shell !== a.shell && key !== q.id) continue;
+      if (group.length !== 2 || q?.role !== 'user' || a?.role !== 'assistant' ||
+        q.shell !== a.shell && key !== q.id && key !== 'turn-' + q.id) continue;
       const marker = a.node.closest('[data-chatgpt-search-unit-key],[data-content-search-unit-key]');
       answers.set(q.id, { id: a.id, unit: marker?.getAttribute('data-chatgpt-search-unit-key') ??
         marker?.getAttribute('data-content-search-unit-key') ?? null });
@@ -141,13 +161,15 @@ export class BranchTracker {
     }
     let change: Switch | undefined;
     const declare = (old: string, row: Slot, predecessor: string | null | undefined) => {
-      if (old === row.id || visible.has(old) || previous.has(row.id)) return;
+      const requested = this.intent && !this.intent.editing && old === this.intent.target.id && !this.intent.previousIds.has(row.id);
+      if (old === row.id || visible.has(old) || previous.has(row.id) && !requested) return;
       // An edit can briefly retain the user ID while the site installs its new answer. The confirmed answer
       // slot can change first. Preserve the original edit witness until the replacement user ID is mounted.
       if (this.intent && !this.intent.editing && old !== this.intent.target.id && (row.predecessor !== this.intent.target.id ||
           this.answers.get(this.intent.target.id)?.id !== old)) return;
       change = { previousMessageId: old, nextMessageId: row.id,
         ...(predecessor !== undefined ? { predecessorId: predecessor } : {}) };
+      rememberSiblings(families, old, row.id);
     };
     if (this.intent && Date.now() > this.intent.expires) delete this.intent;
     const intent = this.intent;
@@ -155,7 +177,8 @@ export class BranchTracker {
       const target = intent.target;
       const options = rows.filter(row => row.role === target.role && !intent.previousIds.has(row.id));
       const anchored = options.filter(row => target.previousVisible && row.previousVisible === target.previousVisible);
-      const candidates = anchored.length ? anchored : options.filter(row => this.inTargetShell(intent, row.shell));
+      const siblings = intent.version ? options.filter(row => families.get(target.id)?.has(row.id)) : [];
+      const candidates = siblings.length ? siblings : anchored.length ? anchored : options.filter(row => this.inTargetShell(intent, row.shell));
       if (candidates.length === 1) {
         const next = candidates[0]!;
         declare(target.id, next, next.predecessor === target.predecessor ? target.predecessor : undefined);
