@@ -29,10 +29,7 @@ button:disabled, input:disabled, select:disabled, textarea:disabled { opacity: .
 .masthead-inner { min-height: 68px; display: flex; align-items: center; gap: 11px; }
 .wordmark { font: 650 23px/1 "Segoe UI", system-ui, sans-serif; letter-spacing: -.06em; }
 .brand-context { border-inline-start: 1px solid var(--rule); margin-inline-start: 5px; padding-inline-start: 16px; color: var(--muted); font-size: 13px; }
-.brand-mark { width: 28px; height: 28px; background: var(--accent); color: var(--button-text); border-radius: 8px; display: grid; align-content: center; gap: 3px; padding: 5px 6px; }
-.brand-mark i { display: block; height: 2px; width: 75%; background: currentColor; border-radius: 3px; }
-.brand-mark i:nth-child(2) { width: 100%; }
-.brand-mark i:last-child { width: 50%; }
+.brand-mark { flex: none; }
 .layout { display: grid; grid-template-columns: 166px minmax(0, 760px); column-gap: clamp(28px, 6vw, 83px); align-items: start; padding-block: 44px 72px; }
 .sections { position: sticky; top: 24px; display: grid; gap: 4px; }
 .sections a { color: var(--muted); text-decoration: none; font-weight: 550; border-radius: 8px; padding: 9px 14px; }

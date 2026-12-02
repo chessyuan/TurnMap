@@ -9,6 +9,22 @@ test('two real options pages share their committed theme and all sections fit a 
   let original: string | undefined;
   try {
     await page.goto(url + '#section=settings');
+    const brand = page.locator('header img[alt=""]');
+    await expect(brand).toHaveCSS('width', '28px');
+    await expect(brand).toHaveCSS('height', '28px');
+    const brandPath = await brand.evaluate(async element => {
+      const image = element as HTMLImageElement;
+      await image.decode();
+      return new URL(image.currentSrc).pathname;
+    });
+    expect(brandPath).toMatch(/^\/icons\/turnmap-(32|48|128)\.png$/);
+    const iconSizes = await page.locator('link[rel="icon"]').evaluateAll(links => Promise.all(links.map(async link => {
+      const image = new Image();
+      image.src = (link as HTMLLinkElement).href;
+      await image.decode();
+      return [image.naturalWidth, image.naturalHeight];
+    })));
+    expect(iconSizes).toEqual(expect.arrayContaining([[16, 16], [32, 32]]));
     await other.goto(url + '#section=settings');
     const theme = page.getByLabel('主题', { exact: true });
     await expect(theme).toBeEnabled();
