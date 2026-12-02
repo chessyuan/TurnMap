@@ -11,19 +11,24 @@ export async function captureToRepository(
   let rebind: boolean;
   do {
     rebind = false;
-    let committedWindow = false;
+    let observedWindow = false;
     for await (const batch of adapter.observe(conversationId, signal)) {
       if (!batch.ok) {
-        if (batch.error.code !== 'ORDER_CONFLICT' || !committedWindow) return batch;
+        if (batch.error.code !== 'ORDER_CONFLICT' || !observedWindow) return batch;
         // A distant jump can leave this observer's entire window. Offer the new
         // window as an overlap; the repository checks it against persisted IDs.
         rebind = true;
         break;
       }
       if (signal.aborted) return { ok: false, error: { code: 'ABORTED', message: 'Capture cancelled.' } };
+      if (batch.value.messages.length) observedWindow = true;
       const committed = await repository.applySnapshot(batch.value, signal);
-      if (!committed.ok) return committed;
-      committedWindow = true;
+      if (!committed.ok) {
+        // Leave an unplaceable window uncommitted. A later DOM change can
+        // restore a known message and allow capture to resume in this chat.
+        if (committed.error.code === 'ORDER_CONFLICT') continue;
+        return committed;
+      }
       onCommit(committed.value);
     }
   } while (rebind);

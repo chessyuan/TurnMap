@@ -42,6 +42,9 @@ export class ConversationDirectory implements TurnDirectory {
     if (last < 0) {
       const newestTurn = this.messages[this.turns.at(-1) ?? -1];
       last = local.findIndex(item => item.messageId === newestTurn?.messageId);
+      // A different answer to the same question can lead to a different branch.
+      // Only extend past the question when the next local row starts a new turn.
+      if (last >= 0 && local[last + 1]?.role !== 'user') return result;
     }
     if (last >= 0) result.push(...local.slice(last + 1).filter(item => !this.published.has(item.messageId)));
     return result;
@@ -57,7 +60,11 @@ export class ConversationDirectory implements TurnDirectory {
   }
 
   private publish() {
-    const start = this.turns.length > this.goal ? this.turns[this.turns.length - this.goal]! : 0;
+    let start = 0;
+    if (this.turns.length > this.goal || this.next !== null) {
+      // The leading answer of a split page belongs to a question on an older page.
+      start = this.turns[Math.max(0, this.turns.length - this.goal)] ?? this.messages.length;
+    }
     this.items = this.messages.slice(start);
     this.published = new Set(this.items.map(item => item.messageId));
   }
@@ -78,6 +85,7 @@ export class ConversationDirectory implements TurnDirectory {
     if (this.restart) {
       this.messages = []; this.turns = []; this.next = undefined; this.tip = this.owner = null;
       this.used.clear(); this.restart = false;
+      this.goal = this.batchSize;
     }
     void this.fill();
   }
@@ -108,8 +116,11 @@ export class ConversationDirectory implements TurnDirectory {
         this.next = before;
         this.tip ??= tip;
         this.owner ??= owner;
-        this.publish();
         emptyPages = this.turns.length === count ? emptyPages + 1 : 0;
+        if (this.turns.length > count && this.turns.length < this.goal && before !== null) {
+          this.publish();
+          this.notify();
+        }
       }
       if (!this.error) this.publish();
     } catch {

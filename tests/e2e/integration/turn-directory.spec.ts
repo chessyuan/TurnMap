@@ -80,12 +80,19 @@ test('keeps the recent batch during a failed older read and retries that cursor 
   await expect(first).toHaveAttribute('aria-setsize', '15');
   const feed = page.locator('#feed');
   await feed.evaluate(el => { el.scrollTop = 78; });
-  await page.route('https://chatgpt.com/backend-api/conversations/' + id + '/messages?**',
-    route => route.fulfill({ status: 503 }), { times: 1 });
-  await page.getByRole('button', { name: '加载更早 15 轮' }).click();
   const retry = page.getByRole('button', { name: '重试加载目录' });
-  await expect(retry).toBeEnabled();
-  await expect(first).toHaveAttribute('aria-setsize', '15');
+  const cursors: (string | null)[] = [];
+  for (const status of [429, 503]) {
+    await page.route('https://chatgpt.com/backend-api/conversations/' + id + '/messages?**', route => {
+      cursors.push(new URL(route.request().url()).searchParams.get('before'));
+      return route.fulfill({ status });
+    }, { times: 1 });
+    const action = status === 429 ? page.getByRole('button', { name: '加载更早 15 轮' }) : retry;
+    await action.click();
+    await expect(retry).toBeEnabled();
+    await expect(first).toHaveAttribute('aria-setsize', '15');
+  }
+  expect(cursors).toEqual(['8', '8']);
   await retry.click();
   await expect(first).toHaveAttribute('aria-setsize', '22');
   expect(calls).toEqual([{ before: 23, size: 15 }, { before: 8, size: 15 }]);
@@ -151,4 +158,176 @@ test('a custom batch size persists across reloads and controls the first and nex
     await expect(options.getByRole('status')).toContainText('已保存');
     await options.close();
   }
+});
+
+test('resumes capture of new prompts after returning from a disjoint virtual window', async ({ page }) => {
+  const { rail } = await longPage(page, 90);
+  const feed = page.locator('[data-thread-find-target]');
+  const option = rail.getByRole('option').first();
+  await expect(option).toHaveAttribute('aria-setsize', '15');
+  // Wait for the initial DOM capture independently of the account directory.
+  await page.getByRole('button', { name: '打开对话导航' }).click();
+  await page.getByRole('tab', { name: '目录', exact: true }).click();
+  await expect(page.getByRole('button', { name: '定位到 继续 90', exact: true })).toBeVisible();
+  await feed.evaluate((el, html) => { el.innerHTML = html; }, [2, 3, 4].map(row).join(''));
+  await expect(page.getByRole('button', { name: '定位到 继续 2', exact: true })).toHaveCount(0);
+  // Give the observer a delivery turn before replacing the entire window again.
+  await feed.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  await feed.evaluate((el, html) => { el.innerHTML = html; }, [88, 89, 90, 91].map(row).join(''));
+  await expect(page.getByRole('button', { name: '定位到 继续 91', exact: true })).toBeVisible();
+  await expect(option).toHaveAttribute('aria-setsize', '16');
+});
+
+test('keyboard focus stays on the newly opened earlier batch', async ({ page }) => {
+  const { rail } = await longPage(page, 90);
+  const older = page.getByRole('button', { name: '加载更早 15 轮' });
+  await expect(rail.getByRole('option', { selected: true })).toHaveAccessibleName(/继续 88$/u);
+  await older.press('Enter');
+  await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', '30');
+  await older.press('Tab');
+  await expect(rail).toBeFocused();
+  await expect(rail.locator('[data-focus]')).toHaveAccessibleName('提问 1，继续 61');
+  await rail.press('ArrowDown');
+  await expect(rail.locator('[data-focus]')).toHaveAccessibleName('提问 2，继续 62');
+});
+
+test('paginates 1200 long rounds with three mounted and opens twelve distant prompts', async ({ page, context }) => {
+  test.setTimeout(90_000);
+  const count = 1200;
+  const errors: string[] = [];
+  page.on('pageerror', error => errors.push(error.message));
+  const { rail, calls, address } = await longPage(page, count);
+  const option = rail.getByRole('option').first();
+  await expect(option).toHaveAttribute('aria-setsize', '15');
+  const next = context.waitForEvent('page');
+  await page.keyboard.press('Alt+Shift+O');
+  const options = await next;
+  const setting = options.getByRole('spinbutton', { name });
+  const feed = page.locator('#feed');
+  try {
+    await setting.fill('100');
+    await setting.press('Tab');
+    await expect(options.getByRole('status')).toContainText('已保存');
+    const earlier = page.getByRole('button', { name: '加载更早 100 轮' });
+    const trace = await feed.evaluateHandle(el => {
+      el.scrollTop = 113;
+      const state = { frames: 0, drift: 0, maxTicks: 0, running: true };
+      const sample = () => {
+        if (!state.running) return;
+        state.frames++;
+        state.drift = Math.max(state.drift, Math.abs(el.scrollTop - 113));
+        const host = document.querySelector('turnmap-extension-root');
+        state.maxTicks = Math.max(state.maxTicks, host!.shadowRoot!.querySelectorAll('.tm-rail-option').length);
+        requestAnimationFrame(sample);
+      };
+      sample();
+      return state;
+    });
+    let shown = 15;
+    while (shown < count) {
+      await earlier.click();
+      shown = Math.min(count, shown + 100);
+      await expect(option).toHaveAttribute('aria-setsize', String(shown));
+    }
+    await expect(earlier).toHaveCount(0);
+    const samples = await trace.evaluate(s => { s.running = false; return s; });
+    await trace.dispose();
+    expect(samples.frames).toBeGreaterThan(1);
+    expect(samples.drift).toBe(0);
+    expect(samples.maxTicks).toBeLessThanOrEqual(32);
+    expect(calls.map(c => c.size)).toEqual([15, ...Array<number>(12).fill(100)]);
+    expect(new Set(calls.map(c => c.before)).size).toBe(13);
+    expect(await feed.locator('article').count()).toBe(3);
+
+    // Emulate the site's native router mounting just the selected virtual window.
+    const requests = await feed.evaluateHandle((el, total) => {
+      const ids: number[] = [];
+      const turns = el.querySelector('[data-thread-find-target]')!;
+      const template = turns.querySelector('article')!;
+      window.addEventListener('popstate', () => {
+        const url = new URL(location.href);
+        const key = url.searchParams.get('messageId');
+        if (!key) return;
+        const target = Number(key.slice(1));
+        ids.push(target);
+        const rows = [target - 1, target, target + 1].filter(n => n > 0 && n <= total).map(n => {
+          const article = template.cloneNode(true) as HTMLElement;
+          article.dataset.turnKey = 'turn-' + n;
+          const unit = article.querySelector<HTMLElement>('[data-chatgpt-search-unit-key]')!;
+          unit.dataset.chatgptSearchUnitKey = 'turn-' + n + ':user';
+          unit.dataset.chatgptSearchMessageIds = 'q' + n;
+          unit.firstElementChild!.textContent = '继续 ' + n;
+          return article;
+        });
+        turns.replaceChildren(...rows);
+        turns.querySelector('[data-chatgpt-search-message-ids="' + key + '"]')!.scrollIntoView({ block: 'start' });
+        url.searchParams.delete('messageId');
+        history.replaceState(history.state, '', url);
+      });
+      return ids;
+    }, count);
+    const targets = [1, 1199, 44, 1130, 500, 14, 1024, 90, 1200, 2, 1198, 600];
+    for (const number of targets) {
+      const target = feed.locator('[data-chatgpt-search-message-ids="q' + number + '"]');
+      await expect(target).toHaveCount(0);
+      await rail.evaluate((el, n) => {
+        el.scrollTop = (n - 1) * parseFloat(getComputedStyle(el).getPropertyValue('--pitch'));
+      }, number);
+      await rail.getByRole('option', { name: '提问 ' + number + '，继续 ' + number, exact: true }).click();
+      await expect(target).toBeInViewport({ ratio: 1 });
+      await expect(page).toHaveURL(address);
+    }
+    expect(await requests.jsonValue()).toEqual(targets);
+    expect(calls).toHaveLength(13);
+    expect(errors).toEqual([]);
+    console.info('Long directory stress', JSON.stringify({ rounds: count, pageReads: calls.length,
+      longAnswerCharacters: count * '长回答内容。'.repeat(2000).length, jumps: targets.length, ...samples }));
+  } finally {
+    await setting.fill('15');
+    await setting.press('Tab');
+    await expect(options.getByRole('status')).toContainText('已保存');
+    await options.close();
+  }
+});
+
+test('discards an outstanding older page after switching conversations in the same tab', async ({ page }) => {
+  const { rail, id } = await longPage(page, 150);
+  const option = rail.getByRole('option').first();
+  await expect(option).toHaveAttribute('aria-setsize', '15');
+  const other = conversationId();
+  const otherPath = '/c/' + other;
+  await page.route('https://chatgpt.com/backend-api/conversations/' + other + '**', r => r.fulfill({
+    json: { conversation_id: other, current_node: 'q4', messages: [message(3, 'user'), message(4, 'user')],
+      page_info: { has_previous_page: false } },
+  }));
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  let finished!: () => void;
+  const responseDone = new Promise<void>(resolve => { finished = resolve; });
+  await page.route('https://chatgpt.com/backend-api/conversations/' + id + '/messages?**', async route => {
+    try {
+      await gate;
+      await route.fulfill({ json: { conversation_id: id, current_node: 'a150', messages: [message(135, 'user')],
+        page_info: { has_previous_page: false } } });
+    } finally { finished(); }
+  });
+  const pending = page.waitForRequest(req => req.url().includes(id + '/messages?'));
+  await page.getByRole('button', { name: '加载更早 15 轮' }).click();
+  await pending;
+  try {
+    await expect(rail).toHaveAttribute('aria-busy', 'true');
+    await page.evaluate(({ other, otherPath, html }) => {
+      history.pushState(null, '', otherPath);
+      const turns = document.querySelector<HTMLElement>('[data-thread-find-target]')!;
+      turns.dataset.chatgptConversationSelectionTarget = other;
+      turns.innerHTML = html;
+      window.dispatchEvent(new PopStateEvent('popstate'));
+    }, { other, otherPath, html: row(4) });
+    await expect(option).toHaveAttribute('aria-setsize', '2');
+  } finally { release(); }
+  await responseDone;
+  await expect(rail.getByRole('option')).toHaveCount(2);
+  await expect(option).toHaveAccessibleName('提问 1，继续 3');
+  await expect(rail.getByRole('option').last()).toHaveAccessibleName('提问 2，继续 4');
+  await expect(page.getByRole('button', { name: /加载更早/ })).toHaveCount(0);
 });

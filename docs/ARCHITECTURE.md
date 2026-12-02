@@ -66,4 +66,6 @@ flowchart LR
 
 0.2.6 在打开聊天时为右侧刻度读取当前分支的一批提问。首次同源 GET 带上轮数，更早一页按站点返回的游标从该会话的 `/messages` 读取。旧站点若返回完整消息树，沿当前节点的父链生成预览并在标签页内分批展示。每个会话单独保存短预览、游标和展开范围。正文的 DOM 采集与本地全文检索继续独立工作。目录只在用户选中消息时调用导航服务。[ChatGPT 网页分页实现](https://chatgpt.com/cdn/assets/startup-v2/optimized/assets/337882.38be049a4e.js)
 
+0.2.7 会先展示已经读到的提问和回答。若上一轮的回答出现在分页开头，目录会等对应提问到达后将两者一起展示。服务器报告分支或游标改变时，重试从新分支按当前设置读取一批。虚拟列表远跳后，如果新窗口缺少已知消息作锚点，数据库会拒绝该次写入。观察器继续等待，之后的窗口与已收录消息重新重叠时便可继续写入。
+
 TypeScript 开启 strict、精确可选属性和索引访问检查。esbuild 将内容脚本、Worker 和选项页入口打包，并将页面 HTML、样式和 manifest 复制到 `dist/`。Vitest 检查模块契约，Playwright 在专用持久 Chromium 中加载构建产物。[Playwright 扩展测试](https://playwright.dev/docs/chrome-extensions)

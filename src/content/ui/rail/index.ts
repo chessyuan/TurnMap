@@ -270,7 +270,7 @@ export function mountRail(
   }, { signal });
 
   list.element.addEventListener('focus', () => {
-    if (list.element.matches(':focus-visible')) moveCursor(Math.max(0, list.indexOf(active)));
+    if (list.element.matches(':focus-visible')) moveCursor(browsingEarlier ? 0 : Math.max(0, list.indexOf(active)));
   }, { signal });
   list.element.addEventListener('blur', () => { cursor = null; hidePreview(); render(); }, { signal });
   list.element.addEventListener('click', (event) => {

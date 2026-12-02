@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TurnMap",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "description": "在本机为 ChatGPT 对话建立消息导航。",
   "action": { "default_title": "TurnMap 设置与工具" },
   "options_ui": { "page": "options.html", "open_in_tab": true },
