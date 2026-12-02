@@ -74,3 +74,43 @@ it('drops cancelled edits and does not infer a new branch from a shared window e
   second.replaceWith(round('far', 'far-reply'));
   expect((await stream.next()).branchSwitch).toBeUndefined();
 });
+
+it('ties a native previous-version action to the right question after all React wrappers are replaced', async () => {
+  const wrapper = (node: Element) => {
+    const el = document.createElement('div'); el.append(node); return el;
+  };
+  thread().append(wrapper(round('before', 'before-a')), wrapper(round('q', 'a')), wrapper(round('old-tail', 'old-tail-a')));
+  const stream = observe(); await stream.next();
+  thread().children[1]!.querySelector<HTMLButtonElement>('[aria-label="Previous version"]')!.click();
+  thread().replaceChildren(wrapper(round('before', 'before-a')), wrapper(round('q-alt', 'a-alt')), wrapper(round('alt-tail', 'alt-tail-a')));
+  expect((await stream.next()).branchSwitch).toMatchObject({ previousMessageId: 'q', nextMessageId: 'q-alt' });
+});
+
+it('keeps a submitted edit across an unanchored transitional render before the replacement question mounts', async () => {
+  const target = round('q', 'a');
+  thread().append(target);
+  const stream = observe(); await stream.next();
+  target.querySelector<HTMLButtonElement>('[aria-label="Edit message"]')!.click();
+  const save = document.createElement('button'); save.textContent = 'Save & Submit';
+  target.append(save); save.click();
+  const pending = round('q-new', 'a-new');
+  pending.firstElementChild!.querySelector('[data-user-message-bubble]')!.remove();
+  thread().replaceChildren(pending);
+  await delivered();
+  pending.firstElementChild!.insertAdjacentHTML('afterbegin', '<div data-user-message-bubble="true">改过的提问</div>');
+  const change = await stream.next();
+  expect(change.branchSwitch).toMatchObject({ previousMessageId: 'q', nextMessageId: 'q-new' });
+});
+
+it('preserves fork evidence when a streaming update coalesces before the consumer reads it', async () => {
+  thread().append(round('q', 'old'));
+  const stream = observe(); await stream.next();
+  const replacement = round('q', 'new');
+  thread().replaceChildren(replacement);
+  await delivered();
+  replacement.querySelector('[data-response-body]')!.textContent = '回答追加';
+  await delivered();
+  const next = await stream.next();
+  expect(next.branchSwitch).toEqual({ previousMessageId: 'old', nextMessageId: 'new', predecessorId: 'q' });
+  expect(next.messages[1]?.text).toBe('回答追加');
+});

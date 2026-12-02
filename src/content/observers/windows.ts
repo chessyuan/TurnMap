@@ -41,7 +41,7 @@ class WindowTracker {
     let placement: Placement = { kind: 'overlap' };
     if (rows.length && this.seen.size && !rows.some((row) => this.seen.has(row.message.messageId))) {
       const anchor = this.anchor(rows, records);
-      if (!anchor) return false;
+      if (!anchor) return this.branches.awaitingTarget;
       placement = anchor;
     }
     this.previousRows = rows;

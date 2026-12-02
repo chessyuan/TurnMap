@@ -1,4 +1,5 @@
 import type { ConversationSnapshot, MessageRole } from '../../shared';
+import { conversationRoot } from '../adapters/chatgpt/page';
 import type { RenderedMessage } from '../adapters/chatgpt/turns';
 
 type Switch = NonNullable<ConversationSnapshot['branchSwitch']>;
@@ -11,17 +12,24 @@ interface Slot {
   role: MessageRole;
   node: Element;
   shell: Element;
-  parent: Element | null;
-  previousShell: Element | null;
   position: RenderedMessage['position'];
   predecessor?: string | null;
+  previousVisible?: string;
+}
+
+interface Intent {
+  target: Slot;
+  previousIds: Set<string>;
+  mounts: { parent: Element; before: Element | null }[];
+  editing: boolean;
+  expires: number;
 }
 
 /** Keep evidence from before React removes an editor or a selected version's body. */
 export class BranchTracker {
   private rows: Slot[] = [];
   private first: Slot | undefined;
-  private intent?: { target: Slot; previousIds: Set<string>; editing: boolean; expires: number };
+  private intent?: Intent;
   private answers = new Map<string, string>();
 
   listen(doc: Document) {
@@ -34,7 +42,7 @@ export class BranchTracker {
       labels.push(button.textContent?.trim() ?? '');
       const any = (re: RegExp) => labels.some(label => re.test(label));
       const shell = button.closest(shellSelector);
-      if (this.intent?.editing && shell && this.inTargetShell(this.intent.target, shell)) {
+      if (this.intent?.editing && shell && this.inTargetShell(this.intent, shell)) {
         if (any(/^(?:cancel|取消)$/iu)) { clear(); return; }
         if (any(/^(?:save(?: changes| (?:&|and) submit)?|submit|send|保存(?:并提交|更改)?|提交|发送)$/iu)) {
           this.intent.editing = false;
@@ -55,12 +63,17 @@ export class BranchTracker {
       else if (scope.length !== 1 && any(/(?:response|answer|回复|回答)/iu)) scope = local.filter(row => row.role === 'assistant');
       else if (!scope.length) scope = local;
       if (scope.length !== 1) return;
-      this.intent = { target: scope[0]!, previousIds: new Set(this.rows.map(row => row.id)),
+      const root = conversationRoot(doc);
+      const mounts: Intent['mounts'] = [];
+      for (let el: Element | null = shell; el?.parentElement && root?.contains(el) && el !== root; el = el.parentElement) {
+        mounts.push({ parent: el.parentElement, before: el.previousElementSibling });
+      }
+      this.intent = { target: scope[0]!, mounts, previousIds: new Set(this.rows.map(row => row.id)),
         editing: edit, expires: edit ? Infinity : Date.now() + 30_000 };
     };
     const submit = (event: Event) => {
       const shell = (event.target as Element | null)?.closest?.(shellSelector);
-      if (this.intent?.editing && shell && this.inTargetShell(this.intent.target, shell)) {
+      if (this.intent?.editing && shell && this.inTargetShell(this.intent, shell)) {
         this.intent.editing = false;
         this.intent.expires = Date.now() + 30_000;
       }
@@ -80,16 +93,23 @@ export class BranchTracker {
     };
   }
 
-  private inTargetShell(old: Slot, shell: Element) {
-    return old.shell === shell || !old.shell.isConnected && shell.parentElement === old.parent &&
-      shell.previousElementSibling === old.previousShell;
+  get awaitingTarget() {
+    return !!this.intent && !this.intent.editing && this.intent.expires >= Date.now();
+  }
+
+  private inTargetShell(intent: Intent, shell: Element) {
+    if (intent.target.shell.isConnected) return intent.target.shell === shell;
+    const mount = intent.mounts.find(slot => slot.parent.isConnected);
+    if (!mount?.parent.contains(shell)) return false;
+    let child: Element | null = shell;
+    while (child && child.parentElement !== mount.parent) child = child.parentElement;
+    return !!child && child.previousElementSibling === mount.before;
   }
 
   inspect(rendered: RenderedMessage[], atStart: boolean): Switch | undefined {
     const rows: Slot[] = rendered.map(row => {
       const shell = row.element.closest(shellSelector) ?? row.element;
-      return { id: row.message.messageId, role: row.message.role, node: row.element, shell,
-        parent: shell.parentElement, previousShell: shell.previousElementSibling, position: row.position };
+      return { id: row.message.messageId, role: row.message.role, node: row.element, shell, position: row.position };
     });
     if (!rows.length) return;
     const previous = new Map(this.rows.map(row => [row.id, row]));
@@ -107,13 +127,14 @@ export class BranchTracker {
     }
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i]!, before = rows[i - 1];
+      if (before) row.previousVisible = before.id;
       if (i === 0 && atStart) row.predecessor = null;
       else if (before && (before.position && row.position && before.position.list === row.position.list &&
         before.position.index + 1 === row.position.index || answers.get(before.id) === row.id)) row.predecessor = before.id;
     }
     let change: Switch | undefined;
     const declare = (old: string, row: Slot, predecessor: string | null | undefined) => {
-      if (old === row.id || visible.has(old)) return;
+      if (old === row.id || visible.has(old) || previous.has(row.id) || this.intent && old !== this.intent.target.id) return;
       change = { previousMessageId: old, nextMessageId: row.id,
         ...(predecessor !== undefined ? { predecessorId: predecessor } : {}) };
     };
@@ -121,20 +142,22 @@ export class BranchTracker {
     const intent = this.intent;
     if (intent && !intent.editing && !visible.has(intent.target.id)) {
       const target = intent.target;
-      const candidates = rows.filter(row => row.role === target.role && !intent.previousIds.has(row.id) &&
-        (this.inTargetShell(target, row.shell) || target.predecessor != null && row.predecessor === target.predecessor));
+      const options = rows.filter(row => row.role === target.role && !intent.previousIds.has(row.id));
+      const anchored = options.filter(row => target.previousVisible && row.previousVisible === target.previousVisible);
+      const candidates = anchored.length ? anchored : options.filter(row => this.inTargetShell(intent, row.shell));
       if (candidates.length === 1) {
         const next = candidates[0]!;
         declare(target.id, next, next.predecessor === target.predecessor ? target.predecessor : undefined);
       }
     }
-    if (!change && atStart && this.first && this.first.role === rows[0]!.role) declare(this.first.id, rows[0]!, null);
     // A list whose shared identities changed positions is being renumbered. Its former slots cannot establish a fork.
     const moved = new Set<Element>();
     for (const row of rows) {
       const old = previous.get(row.id)?.position;
       if (old && row.position && old.list === row.position.list && old.index !== row.position.index) moved.add(old.list);
     }
+    if (!change && atStart && this.first && this.first.role === rows[0]!.role &&
+      (!rows[0]!.position || !moved.has(rows[0]!.position.list))) declare(this.first.id, rows[0]!, null);
     const slots = new Map<Element, Map<string, Slot>>();
     for (const old of this.rows) {
       if (!old.position || moved.has(old.position.list)) continue;
