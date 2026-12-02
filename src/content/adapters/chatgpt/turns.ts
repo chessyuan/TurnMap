@@ -7,6 +7,43 @@ const author = '[data-message-author-role]';
 const roleMarker = '[data-turn],[data-chatgpt-search-unit-key],[data-content-search-unit-key]';
 const unit = '[data-testid^="conversation-turn-"],' + roleMarker + ',' + author;
 const publicBody = '.markdown,.whitespace-pre-wrap,[data-message-content],[data-testid="message-content"],[data-response-body],[data-user-message-bubble="true"]';
+const shellAttributes = ['data-turn-id-container', 'data-turn-key', 'data-turn-id'] as const;
+const observedShells = new WeakMap<Element, { id: string; selectors: Map<string, string[]> }>();
+
+function attributeSelector(attribute: string, value: string, token = false) {
+  return '[' + attribute + (token ? '~=' : '=') + '"' + CSS.escape(value) + '"]';
+}
+
+function messageSelector(id: string) {
+  return attributeSelector('data-message-id', id) + ',' + attributeSelector('data-chatgpt-search-message-ids', id, true);
+}
+
+/** Shell keys and window-local turn numbers are scroll hints only. */
+export function findTurnShell(root: Element, target: { conversationId: string; messageId: string }): Element | undefined {
+  const prior = observedShells.get(root);
+  const remembered = prior?.id === target.conversationId ? prior.selectors.get(target.messageId) : undefined;
+  const candidates = [messageSelector(target.messageId), ...shellAttributes.map(attr => attributeSelector(attr, target.messageId)),
+    ...(remembered ?? [])];
+  const visible = new Visibility();
+  for (const selector of candidates) {
+    const matches = Array.from(root.querySelectorAll(selector)).filter(el => {
+      const tagged = el.closest('[data-conversation-id]')?.getAttribute('data-conversation-id') ??
+        el.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute('data-chatgpt-conversation-selection-target');
+      return (!tagged || tagged === target.conversationId) && visible.allows(el);
+    });
+    if (matches.length === 1) return matches[0];
+  }
+}
+
+/** A display:contents marker has no box. Its public message body still participates in layout. */
+export function messageBox(source: Element, visible: Visibility) {
+  if (source.ownerDocument.defaultView?.getComputedStyle(source).display !== 'contents') return source;
+  return Array.from(source.querySelectorAll(publicBody + ',p,pre,span,h1,h2,h3,h4,h5,h6')).find(el => {
+    const authorNode = el.closest(author);
+    return (!authorNode || authorNode === source || !source.contains(authorNode)) &&
+      visible.allows(el) && el.getBoundingClientRect().height > 0;
+  }) ?? source;
+}
 
 export interface RenderedMessage {
   message: ConversationMessage;
@@ -97,11 +134,25 @@ export class TurnReader {
 
   read(root: Element, visible: Visibility): RenderedMessage[] {
     const rows = new Map<string, RenderedMessage>();
+    let shells = observedShells.get(root);
+    if (shells?.id !== this.id) {
+      shells = { id: this.id, selectors: new Map() };
+      observedShells.set(root, shells);
+    }
     for (const turn of unitsIn(root)) {
       let entries = this.cache.get(turn);
       if (!entries) {
         entries = this.extract(turn, visible);
         this.cache.set(turn, entries);
+        for (const row of entries) {
+          const selectors: string[] = [];
+          for (const attr of [...shellAttributes, 'data-testid']) {
+            const shell = row.element.closest(attr === 'data-testid' ? '[data-testid^="conversation-turn-"]' : '[' + attr + ']');
+            const key = shell && root.contains(shell) && shell.getAttribute(attr);
+            if (key) selectors.push(attributeSelector(attr, key));
+          }
+          if (selectors.length) shells.selectors.set(row.message.messageId, selectors);
+        }
       }
       for (const row of entries) {
         const prior = rows.get(row.message.messageId);
@@ -115,7 +166,11 @@ export class TurnReader {
   find(root: Element, messageId: string, headingId?: string): Element | undefined {
     const visible = new Visibility();
     let found: RenderedMessage | undefined;
-    for (const turn of unitsIn(root)) {
+    const selector = messageSelector(messageId);
+    const markers = root.matches(selector) ? [root] : Array.from(root.querySelectorAll(selector));
+    const turns = new Set(markers.map(outerUnit));
+    for (const turn of turns) {
+      if (!turn || !root.contains(turn)) continue;
       for (const row of this.extract(turn, visible, messageId)) {
         if (found && headingId !== undefined) return undefined;
         if (found?.message.state !== 'final' || row.message.state !== 'streaming') found = row;
@@ -163,7 +218,7 @@ export class TurnReader {
       rows.push({
         message: { conversationId: this.id, messageId: id, role, text, headings: headings.descriptors,
           state: streaming ? 'streaming' : role === 'user' || final ? 'final' : 'unknown' },
-        element: source, headingTargets: headings.targets, position: sources.length === 1 ? listPosition(source) : null,
+        element: messageBox(source, visible), headingTargets: headings.targets, position: sources.length === 1 ? listPosition(source) : null,
       });
     }
     return rows;

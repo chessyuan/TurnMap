@@ -29,7 +29,10 @@ async function start() {
   const ready: Result<DatabaseReady> = await chrome.runtime.sendMessage(OPEN_DATABASE);
   if (!ready.ok) { console.warn('TurnMap database unavailable', ready.error.code); return; }
   const data = createDataClient(ready.value);
-  const adapter = createChatGPTAdapter(document);
+  const adapter = createChatGPTAdapter(document, async (id, signal) => {
+    const index = await data.getIndex(id, signal);
+    return index.ok ? { ok: true, value: index.value?.items.map(item => item.messageId) ?? [] } : index;
+  });
   const host = ensureHost(document);
   let settings = ready.value.settings ?? DEFAULT_SETTINGS;
   let settingsLife: AbortController | undefined;

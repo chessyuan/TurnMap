@@ -1,4 +1,4 @@
-import type { ConversationSnapshot, HistoryStep, MessageRef, Result } from '../../../shared';
+import type { ConversationSnapshot, HistoryStep, Result } from '../../../shared';
 import { watchWindows } from '../../observers/windows';
 import { boundPage, conversationRoot, problem } from './page';
 import { TurnReader, type NodeOwners } from './turns';
@@ -27,44 +27,6 @@ export function visibleBounds(doc: Document, element: Element) {
     if (clipX) { left = Math.max(left, box.left); right = Math.min(right, box.right); }
   }
   return bottom > top && right > left ? { top, bottom, left, right } : null;
-}
-
-export async function revealMessage(doc: Document, target: MessageRef, owners: NodeOwners, signal?: AbortSignal): Promise<Result<void>> {
-  const page = boundPage(doc, target?.conversationId, signal);
-  if (!page.ok) return page;
-  if (typeof target.messageId !== 'string' || !target.messageId.trim()) return { ok: false, error: problem('INVALID_INPUT') };
-  if (target.headingId !== undefined && (typeof target.headingId !== 'string' || !target.headingId.trim())) {
-    return { ok: false, error: problem('INVALID_INPUT') };
-  }
-  if (!conversationRoot(doc)) return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
-  const locate = () => {
-    const root = conversationRoot(doc);
-    return root && new TurnReader(target.conversationId, owners).find(root, target.messageId, target.headingId);
-  };
-  try {
-    const initial = locate();
-    if (!initial) return { ok: false, error: problem('NOT_RENDERED') };
-    initial.scrollIntoView({ block: 'center', inline: 'nearest', behavior: 'instant' });
-    // Layout can replace the original target during the synchronously requested scroll.
-    await new Promise<void>((resolve) => {
-      const view = doc.defaultView!;
-      const timer = view.setTimeout(finish, 32);
-      function finish() {
-        view.clearTimeout(timer);
-        signal?.removeEventListener('abort', finish);
-        resolve();
-      }
-      signal?.addEventListener('abort', finish, { once: true });
-      if (signal?.aborted) finish();
-    });
-    const active = boundPage(doc, target.conversationId, signal);
-    if (!active.ok) return active;
-    const verified = locate();
-    return verified && visibleBounds(doc, verified)
-      ? { ok: true, value: undefined } : { ok: false, error: problem('NOT_RENDERED') };
-  } catch {
-    return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
-  }
 }
 
 export function readEarlierWindow(doc: Document, id: string, owners: NodeOwners, timestamp: () => number,

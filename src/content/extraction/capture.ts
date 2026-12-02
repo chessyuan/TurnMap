@@ -8,12 +8,24 @@ export async function captureToRepository(
   signal: AbortSignal,
   onCommit: (index: IndexSummary) => void,
 ): Promise<Result<void>> {
-  for await (const batch of adapter.observe(conversationId, signal)) {
-    if (!batch.ok) return batch;
-    if (signal.aborted) return { ok: false, error: { code: 'ABORTED', message: 'Capture cancelled.' } };
-    const committed = await repository.applySnapshot(batch.value, signal);
-    if (!committed.ok) return committed;
-    onCommit(committed.value);
-  }
+  let rebind: boolean;
+  do {
+    rebind = false;
+    let committedWindow = false;
+    for await (const batch of adapter.observe(conversationId, signal)) {
+      if (!batch.ok) {
+        if (batch.error.code !== 'ORDER_CONFLICT' || !committedWindow) return batch;
+        // A distant jump can leave this observer's entire window. Offer the new
+        // window as an overlap; the repository checks it against persisted IDs.
+        rebind = true;
+        break;
+      }
+      if (signal.aborted) return { ok: false, error: { code: 'ABORTED', message: 'Capture cancelled.' } };
+      const committed = await repository.applySnapshot(batch.value, signal);
+      if (!committed.ok) return committed;
+      committedWindow = true;
+      onCommit(committed.value);
+    }
+  } while (rebind);
   return { ok: true, value: undefined };
 }

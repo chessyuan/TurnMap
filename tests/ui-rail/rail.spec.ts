@@ -259,9 +259,11 @@ test('failed and superseded requests preserve the reading position, abort releas
   await expect(option(page, 51)).toHaveAttribute('aria-current', 'location');
   await page.evaluate(() => window.railFixture.mode('hold'));
   await option(page, 52).click();
+  await expect(page.getByRole('status')).toContainText('正在定位');
   await page.evaluate(() => window.railFixture.mode('missing'));
   await option(page, 53).click();
   await expect(page.getByRole('status')).toContainText('此提问尚未显示');
+  await expect(page.getByRole('status')).toContainText('分支');
   await page.evaluate(() => window.railFixture.release());
   await expect(option(page, 51)).toHaveAttribute('aria-current', 'location');
   await page.evaluate(() => window.railFixture.abort());

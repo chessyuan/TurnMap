@@ -178,18 +178,28 @@ export function mountRail(
     const operation = new AbortController();
     pending = operation;
     hidePreview();
+    win.clearTimeout(statusTimer);
     status.textContent = '';
+    const label = item.role === 'assistant' ? '回答' : '提问';
+    const progressText = '正在定位' + label + '。若页面停在空白处，请在对话中轻滚一下。';
+    const progressTimer = win.setTimeout(() => {
+      if (!operation.signal.aborted && !signal.aborted) status.textContent = progressText;
+    }, 600);
     try {
       const result = await services.navigation.locate({ conversationId, messageId: item.messageId }, operation.signal);
       if (operation.signal.aborted || signal.aborted || list.indexOf(item.messageId) < 0) return;
       if (!result.ok && result.error.code !== 'ABORTED') {
-        const label = item.role === 'assistant' ? '回答' : '提问';
-        announce(result.error.code === 'NOT_RENDERED' ? '此' + label + '尚未显示在对话中' : '暂时无法定位此' + label);
+        announce(result.error.code === 'NOT_RENDERED'
+          ? '此' + label + '尚未显示。请确认当前对话分支，或稍后重试。' : '暂时无法定位此' + label);
       }
     } catch {
       if (!operation.signal.aborted && !signal.aborted) announce('暂时无法定位此消息');
     } finally {
-      if (pending === operation) pending = null;
+      win.clearTimeout(progressTimer);
+      if (pending === operation) {
+        pending = null;
+        if (status.textContent === progressText) status.textContent = '';
+      }
     }
   }
 

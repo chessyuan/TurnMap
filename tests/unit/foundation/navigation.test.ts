@@ -27,6 +27,23 @@ async function collect(stream: AsyncIterable<IndexStatus>) {
   return events;
 }
 
+it('only the latest locate may move the page even if an earlier repository read completes late', async () => {
+  const { navigation, adapter, repository } = session();
+  const message = (messageId: string) => ({ conversationId: id, messageId, role: 'user' as const, text: '继续', state: 'final' as const });
+  let resume!: () => void;
+  repository.getMessage.mockImplementation(async ref => {
+    if (ref.messageId === 'old') await new Promise<void>(resolve => { resume = resolve; });
+    return { ok: true, value: message(ref.messageId) };
+  });
+  adapter.reveal.mockResolvedValue({ ok: true, value: undefined });
+  const old = navigation.locate(message('old'));
+  await vi.waitFor(() => expect(resume).toBeTypeOf('function'));
+  expect((await navigation.locate(message('new'))).ok).toBe(true);
+  resume();
+  expect(await old).toMatchObject({ error: { code: 'ABORTED' } });
+  expect(adapter.reveal.mock.calls.map(([ref]) => ref.messageId)).toEqual(['new']);
+});
+
 it('ends a second history run as busy and releases the first on cancellation', async () => {
   const { adapter, navigation } = session();
   const ctrl = new AbortController();

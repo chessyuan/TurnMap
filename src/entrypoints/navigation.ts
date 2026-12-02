@@ -12,6 +12,7 @@ export function createNavigation(
 ): NavigationService {
   let capturing = false;
   let loading = false;
+  let jump: AbortController | undefined;
   const changed = () => failure('CONVERSATION_CHANGED', 'The active conversation changed.');
   return {
     ...(adapter.supportsHeadingTargets && { supportsHeadingTargets: true }),
@@ -25,14 +26,25 @@ export function createNavigation(
     },
     async locate(target, signal) {
       if (target.conversationId !== id) return changed();
-      const page = await adapter.currentConversation(signal);
-      if (!page.ok) return page;
-      if (page.value?.conversationId !== id) return changed();
-      const message = await repository.getMessage(target, signal);
-      if (!message.ok) return message;
-      if (!message.value) return failure('NOT_FOUND', 'This message is not indexed.');
-      if (target.headingId && !adapter.supportsHeadingTargets) return failure('NOT_RENDERED', 'Heading navigation is unavailable.');
-      return adapter.reveal(target, signal);
+      const cancelled = () => failure('ABORTED', 'Navigation cancelled.');
+      if (signal?.aborted) return cancelled();
+      jump?.abort();
+      const request = jump = new AbortController();
+      const active = signal ? AbortSignal.any([signal, request.signal]) : request.signal;
+      try {
+        const page = await adapter.currentConversation(active);
+        if (active.aborted) return cancelled();
+        if (!page.ok) return page;
+        if (page.value?.conversationId !== id) return changed();
+        const message = await repository.getMessage(target, active);
+        if (active.aborted) return cancelled();
+        if (!message.ok) return message;
+        if (!message.value) return failure('NOT_FOUND', 'This message is not indexed.');
+        if (target.headingId && !adapter.supportsHeadingTargets) return failure('NOT_RENDERED', 'Heading navigation is unavailable.');
+        return await adapter.reveal(target, active);
+      } finally {
+        if (jump === request) jump = undefined;
+      }
     },
     async *backfill({ conversationId, maxSteps }, signal): AsyncGenerator<IndexStatus> {
       let steps = 0;

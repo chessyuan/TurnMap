@@ -3,7 +3,8 @@ import { snapshotStream } from '../../observers/stream';
 import { readingStream } from '../../observers/reading';
 import { watchWindows } from '../../observers/windows';
 import { boundPage, currentPage, problem } from './page';
-import { readEarlierWindow, revealMessage } from './scroll';
+import { revealMessage, type ReadMessageOrder } from './reveal';
+import { readEarlierWindow } from './scroll';
 import type { NodeOwners } from './turns';
 
 interface PageState {
@@ -14,7 +15,7 @@ interface PageState {
 
 const pages = new WeakMap<Document, PageState>();
 
-export function createChatGPTAdapter(doc: Document): ChatGPTAdapter {
+export function createChatGPTAdapter(doc: Document, readOrder?: ReadMessageOrder): ChatGPTAdapter {
   const state = pages.get(doc) ?? { owners: new WeakMap(), activeReads: new Set<string>(), lastObserved: 0 };
   pages.set(doc, state);
   const { owners, activeReads } = state;
@@ -37,6 +38,6 @@ export function createChatGPTAdapter(doc: Document): ChatGPTAdapter {
         activeReads.delete(id);
       }
     },
-    reveal(target, signal) { return revealMessage(doc, target, owners, signal); },
+    reveal(target, signal) { return revealMessage(doc, target, owners, signal, readOrder); },
   };
 }
