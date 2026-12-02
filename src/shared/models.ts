@@ -39,6 +39,8 @@ export interface ConversationSnapshot {
     readonly nextMessageId: MessageId;
     /** Verified immediate predecessor in the public message chain; null identifies its root. */
     readonly predecessorId?: MessageId | null;
+    /** Complete first-party root-to-tip public IDs, revalidated against the mounted branch during cache repair. */
+    readonly verifiedPath?: readonly MessageId[];
   };
   readonly placement:
     | { readonly kind: 'overlap' }
