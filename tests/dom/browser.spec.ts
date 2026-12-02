@@ -1,10 +1,56 @@
 import { build } from 'esbuild';
-import type { ChatGPTAdapter } from '../../src/shared';
+import { randomUUID } from 'node:crypto';
+import type { ChatGPTAdapter, ConversationMessage } from '../../src/shared';
 import { expect, test } from '../support/extension';
 
 declare global {
   interface Window { turnMapFixture: { createChatGPTAdapter(doc: Document): ChatGPTAdapter } }
 }
+
+test('packaged content and worker persist six modern questions with all six rendered answers', async ({ context, page }) => {
+  const id = 'modern-qa-' + randomUUID();
+  const turns = Array.from({ length: 6 }, (_, i) => [
+    '<div data-turn-id="request-' + i + '" data-turn-key="q' + i + '">',
+    '<div data-chatgpt-search-unit-key="turn:0:user" data-chatgpt-search-message-ids="q' + i + '">',
+    '<div data-content-search-unit-key="turn:0:user"><div data-user-message-bubble="true">Question ' + i + '</div></div></div>',
+    '<div data-content-search-unit-key="turn:1:assistant" data-chatgpt-search-message-ids="a' + i + ' a' + i + '">',
+    '<div data-message-author-role="tool" data-message-id="private-' + i + '">private tool</div>',
+    '<div data-response-body><h2>Answer ' + i + '</h2><p>Public body ' + i + '</p></div>',
+    '<button>Copy</button></div></div>',
+  ].join('')).join('');
+  await page.route('https://chatgpt.com/**', route => route.fulfill({ contentType: 'text/html',
+    body: '<!doctype html><main><div data-app-action-timeline-scroll role="presentation" hidden>' +
+      '<div data-thread-find-target="conversation"><p data-message-id="stale" data-message-author-role="user">old</p></div></div>' +
+      '<div data-app-action-timeline-scroll role="region"><div data-chatgpt-conversation-selection-target="' + id + '">' +
+      '<div data-thread-find-target="conversation">' + turns + '</div></div></div></main>',
+  }));
+  await page.goto('https://chatgpt.com/c/' + id);
+  await expect(page.locator('turnmap-extension-root')).toHaveCount(1);
+  const worker = context.serviceWorkers().find(item => item.url().endsWith('/background.js'));
+  if (!worker) throw new Error('TurnMap worker unavailable');
+  const rows = () => worker.evaluate(async conversationId => {
+    if (!(await indexedDB.databases()).some(db => db.name === 'turnmap')) return [];
+    const db = await new Promise<IDBDatabase>((resolve, reject) => {
+      const opened = indexedDB.open('turnmap');
+      opened.onerror = () => reject(opened.error);
+      opened.onsuccess = () => resolve(opened.result);
+    });
+    try {
+      const range = IDBKeyRange.bound([conversationId], [conversationId, []]);
+      const result = db.transaction('messages', 'readonly').objectStore('messages').getAll(range);
+      return await new Promise<ConversationMessage[]>((resolve, reject) => {
+        result.onsuccess = () => resolve(result.result);
+        result.onerror = () => reject(result.error);
+      });
+    } finally { db.close(); }
+  }, id);
+  await expect.poll(async () => (await rows()).length).toBe(12);
+  const stored = await rows();
+  for (let i = 0; i < 6; i++) {
+    expect(stored).toContainEqual(expect.objectContaining({ messageId: 'q' + i, role: 'user', text: 'Question ' + i }));
+    expect(stored).toContainEqual(expect.objectContaining({ messageId: 'a' + i, role: 'assistant', text: '## Answer ' + i + '\nPublic body ' + i }));
+  }
+});
 
 test('normal scroll loads an earlier window, reveals an exact ID and cleans up on SPA navigation', async ({ page }) => {
   const bundle = await build({

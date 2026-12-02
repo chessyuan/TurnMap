@@ -7,7 +7,7 @@ type Reader = (path: string) => Promise<unknown>;
 
 class HttpFailure extends HistoryError {
   constructor(readonly status: number) {
-    super(status === 404 ? 'NOT_FOUND' : 'UNAVAILABLE', status === 401 || status === 403 ?
+    super(status === 404 ? 'NOT_FOUND' : status === 429 ? 'BUSY' : 'UNAVAILABLE', status === 401 || status === 403 ?
       '请在 ChatGPT 标签页登录并确认可访问当前工作区。' : status === 429 ?
       'ChatGPT 暂时限制了历史读取频率，请稍后再试。' : 'ChatGPT 未能提供所选历史记录。');
   }
@@ -154,7 +154,13 @@ function historyPage(raw: unknown, id: string, latest: boolean): Page {
 
 async function pagedTranscript(get: Reader, id: string, knownTitle: string | null): Promise<HistoryTranscript> {
   const path = '/backend-api/conversations/' + id + '?include_has_versions=true&num_turns=100';
-  const latest = historyPage(await get(path), id, true);
+  const raw = await get(path);
+  if (object(raw) && object(raw.mapping)) {
+    const branch = parseHistoryTranscript(raw, 'account', id);
+    if (!branch.ok) throw new HistoryError(branch.error.code, branch.error.message);
+    return branch.value;
+  }
+  const latest = historyPage(raw, id, true);
   const chunks = [latest.rows];
   const known = new Set(latest.rows.map(row => row.id));
   const used = new Set<string>();
