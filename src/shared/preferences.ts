@@ -2,7 +2,7 @@ import type { TurnMapSettings } from './features';
 import type { Result } from './result';
 
 export const DEFAULT_SETTINGS: TurnMapSettings = Object.freeze({
-  theme: 'auto', side: 'right', messageRole: 'all', railVisible: true,
+  theme: 'auto', side: 'right', messageRole: 'all', railVisible: true, searchButtonVisible: true,
   density: 'standard', previewEnabled: true, previewLength: 'standard',
   openSearchShortcut: 'Alt+Shift+F', openSettingsShortcut: 'Alt+Shift+O',
 });
@@ -30,11 +30,12 @@ export function normalizeSettings(current: TurnMapSettings, patch: Partial<TurnM
   const invalid = (message: string): Result<TurnMapSettings> => ({ ok: false, error: { code: 'INVALID_INPUT', message } });
   if (!patch || typeof patch !== 'object' || Array.isArray(patch) ||
     Object.keys(patch).some(key => !Object.hasOwn(DEFAULT_SETTINGS, key))) return invalid('设置字段无效。');
-  const next = { ...current, ...patch };
+  const next = { ...DEFAULT_SETTINGS, ...current, ...patch };
   for (const key of Object.keys(choices) as (keyof typeof choices)[]) {
     if (!(choices[key] as readonly string[]).includes(next[key])) return invalid('设置选项无效。');
   }
-  if (typeof next.railVisible !== 'boolean' || typeof next.previewEnabled !== 'boolean') return invalid('开关值无效。');
+  if (typeof next.railVisible !== 'boolean' || typeof next.searchButtonVisible !== 'boolean' ||
+    typeof next.previewEnabled !== 'boolean') return invalid('开关值无效。');
   const search = normalizeShortcut(next.openSearchShortcut);
   const settings = normalizeShortcut(next.openSettingsShortcut);
   if (search === null || settings === null) return invalid('快捷键需要 Ctrl、Alt 或 Meta 搭配字母或数字，可附加 Shift。');

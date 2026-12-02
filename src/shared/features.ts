@@ -1,4 +1,4 @@
-import type { ConversationMetadata, IndexSummary, MessageRole, PromptTemplate } from './models';
+import type { ConversationMessage, ConversationMetadata, IndexSummary, MessageRole, PromptTemplate } from './models';
 import type { MessageRepository, SearchService } from './ports';
 import type { Result } from './result';
 
@@ -7,6 +7,7 @@ export interface TurnMapSettings {
   readonly side: 'left' | 'right';
   readonly messageRole: 'all' | MessageRole;
   readonly railVisible: boolean;
+  readonly searchButtonVisible: boolean;
   readonly density: 'compact' | 'standard' | 'comfortable';
   readonly previewEnabled: boolean;
   readonly previewLength: 'short' | 'standard' | 'long';
@@ -41,7 +42,25 @@ export interface IndexCoverage extends IndexSummary {
   readonly failedCount: number;
 }
 
+/** Public user and assistant messages on the verified root-to-current branch. */
+export interface HistoryTranscript {
+  readonly metadata: ConversationMetadata;
+  readonly messages: readonly ConversationMessage[];
+  readonly source: 'account' | 'archive';
+  /** Visible non-text elements that could only be represented by a placeholder. */
+  readonly omittedParts: number;
+}
+
+export interface ConversationHistorySource {
+  list(signal: AbortSignal): Promise<Result<readonly ConversationMetadata[]>>;
+  read(conversationId: string, signal: AbortSignal): Promise<Result<HistoryTranscript>>;
+  /** User-selected, locally extracted ChatGPT conversation JSON files. */
+  loadFiles?(files: readonly File[], signal: AbortSignal): Promise<Result<number>>;
+}
+
 export interface FeatureDataService extends Pick<MessageRepository, 'getIndex' | 'getMessage' | 'readMessages'>, SearchService {
+  /** Supplied by the options page. The database remains the local index. */
+  readonly history?: ConversationHistorySource;
   getSettings(signal?: AbortSignal): Promise<Result<TurnMapSettings>>;
   updateSettings(patch: Partial<TurnMapSettings>, signal?: AbortSignal): Promise<Result<TurnMapSettings>>;
   resetSettings(signal?: AbortSignal): Promise<Result<TurnMapSettings>>;

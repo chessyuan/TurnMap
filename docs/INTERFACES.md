@@ -1,5 +1,9 @@
 # 共享接口 v1.1
 
+## 完整对话与账号目录
+
+`FeatureDataService.history` 由选项页注入。其 `list(signal)` 枚举可访问的普通与归档对话，成功值代表已读完分页。`read(id, signal)` 返回所选分支从根到当前节点的公开用户及助手消息、来源和未能转为正文的附件数量。分页停滞、登录失效或分支缺失返回失败。已收录的本地索引仍可单独选择导出，完整导出需从账号历史或用户提供的官方导出 JSON 确认分支。`searchButtonVisible` 控制浮动搜索按钮，缺省值为 true，独立于轨道和键盘快捷键。
+
 ## 设置与工具增补
 
 扩展选项页通过 `FeatureDataService` 访问现有扩展来源的 TurnMap IndexedDB。设置按字段在事务内合并，`watchSettings` 交付初值和已提交变更。清空索引以会话 ID 限定范围，传入 null 表示全部会话。收藏、主题归属、模板与偏好独立保留。清空收藏只影响收藏记录。MyPrompts 使用既有 profile 模板库，编辑和删除必须提供上次读取的 updatedAt。旧模板默认未分类。导出分页复用仓库和 SearchService，每批绑定同一代次与修订，报告历史起点证据、索引覆盖和无法解析的目标。[增补类型](../src/shared/features.ts)
