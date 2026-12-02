@@ -17,6 +17,11 @@ export function createPreview(doc: Document, id: string) {
 
   return {
     element,
+    hide() {
+      element.hidden = true;
+      position.textContent = '';
+      text.textContent = '';
+    },
     show(item: NavigationItem, ordinal: number, total: number, length: TurnMapSettings['previewLength'], partial = false) {
       const label = item.role === 'assistant' ? 'AI 回答' : '提问';
       position.textContent = label + ' ' + ordinal + ' / ' + total + (partial ? '（已加载）' : '');

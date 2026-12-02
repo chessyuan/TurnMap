@@ -13,13 +13,14 @@ test.beforeAll(async () => {
   bundle = output.outputFiles[0]!.text;
 });
 
-async function start(page: Page, count: number, mixed = false, legacy = false) {
+async function start(page: Page, count: number, mixed = false, legacy = false, nativeLinks = false) {
   await page.route('https://turnmap.example/**', (route) => route.fulfill({
     contentType: 'text/html', body: '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>TurnMap fixture</title><style>body{margin:0;background:#fafbfc;color:#434b56;font:14px/1.6 system-ui} :root.dark body{background:#1d2228;color:#dbe2e9} article{padding:12px;box-sizing:border-box}</style><body></body>',
   }));
   await page.goto('https://turnmap.example/fixture');
   await page.addScriptTag({ content: bundle });
-  await page.evaluate(([n, m, old]) => { window.railFixture = window.startRailFixture(n, m, old); }, [count, mixed, legacy] as const);
+  await page.evaluate(([n, m, old, links]) => { window.railFixture = window.startRailFixture(n, m, old, links); },
+    [count, mixed, legacy, nativeLinks] as const);
 }
 const option = (page: Page, ordinal: number) => page.locator('[role="option"][aria-posinset="' + ordinal + '"]');
 const ticks = (page: Page) => page.getByRole('option');
@@ -269,6 +270,99 @@ test('failed and superseded requests preserve the reading position, abort releas
   await page.evaluate(() => window.railFixture.abort());
   await expect(list(page)).toHaveCount(0);
   await expect.poll(() => page.evaluate(() => window.railFixture.closed())).toBe(true);
+});
+
+test('branch removal cancels the exact locate and native progress while preserving the same target across reorder', async ({ page }) => {
+  await start(page, 6, false, false, true);
+  const status = page.getByRole('status');
+  await page.evaluate(() => window.railFixture.mode('hold'));
+  await option(page, 3).click();
+  await expect(status).toHaveText('正在由 ChatGPT 定位提问…');
+  await page.evaluate(() => {
+    const f = window.railFixture;
+    f.publish([f.messages[0]!, f.messages[2]!, f.messages[4]!]);
+  });
+  await expect(option(page, 2)).toHaveAttribute('href', /#msg-2$/);
+  await expect(status).toHaveText('正在由 ChatGPT 定位提问…');
+  expect(await page.evaluate(() => window.railFixture.wasAborted(0))).toBe(false);
+  await page.evaluate(() => {
+    const f = window.railFixture;
+    f.publish([f.messages[0]!, f.messages[4]!, f.messages[5]!]);
+  });
+  await expect(option(page, 2)).toHaveAttribute('href', /#msg-4$/);
+  expect(await page.evaluate(() => window.railFixture.wasAborted(0))).toBe(true);
+  await expect(status).toBeEmpty();
+  await expect(page.locator('.tm-rail-layer a[href$="#msg-2"]')).toHaveCount(0);
+  await page.evaluate(() => {
+    const f = window.railFixture;
+    f.publish(f.messages); f.mode('missing');
+  });
+  await option(page, 5).click();
+  const fallback = status.getByRole('link');
+  await expect(fallback).toHaveAttribute('href', /#msg-4$/);
+  await page.evaluate(async () => { window.railFixture.release(true); await new Promise(requestAnimationFrame); });
+  await expect(fallback).toHaveAttribute('href', /#msg-4$/);
+});
+
+test('a removed target releases its fallback link, hover preview and keyboard activation', async ({ page }) => {
+  await start(page, 6, false, false, true);
+  await page.evaluate(() => window.railFixture.mode('missing'));
+  const viewport = list(page);
+  await viewport.focus(); await viewport.press('End'); await viewport.press('Enter');
+  const fallback = page.getByRole('status').getByRole('link');
+  await expect(fallback).toHaveAttribute('href', /#msg-5$/);
+  await fallback.focus();
+  await option(page, 6).hover();
+  await expect(tip(page)).toContainText('#6');
+  await page.evaluate(() => {
+    const f = window.railFixture;
+    // Same length and ordinal; the physical row now represents another branch's target.
+    f.publish([...f.messages.slice(0, 5), { ...f.messages[5]!, messageId: 'replacement', preview: '新分支' }]);
+  });
+  await expect(option(page, 6)).toHaveAttribute('href', /#replacement$/);
+  await expect(page.getByRole('status')).toBeEmpty();
+  await expect(viewport).toBeFocused();
+  await expect(viewport).not.toHaveAttribute('aria-activedescendant', /.+/);
+  await expect(viewport.locator('[data-focus], [aria-describedby]')).toHaveCount(0);
+  await expect(tip(page)).toBeHidden();
+  await expect(page.locator('[role="tooltip"]')).toBeEmpty();
+  await page.keyboard.press('Enter'); await page.keyboard.press('Space');
+  expect(await page.evaluate(() => window.railFixture.calls.map(ref => ref.messageId))).toEqual(['msg-5']);
+  await page.keyboard.press('End'); await page.keyboard.press('Enter');
+  await expect(fallback).toHaveAttribute('href', /#replacement$/);
+});
+
+test('a focused native row keeps its message through ordinal changes, while removed reading locations require a new observation', async ({ page }) => {
+  await start(page, 5, false, false, true);
+  const viewport = list(page);
+  await option(page, 3).focus();
+  await page.evaluate(() => {
+    const f = window.railFixture;
+    f.mode('stationary');
+    f.publish([f.messages[2]!, f.messages[0]!, f.messages[1]!]);
+  });
+  await expect(viewport).toBeFocused();
+  await expect(viewport).toHaveAttribute('aria-activedescendant', /-option-0$/);
+  await expect(option(page, 1)).toHaveAttribute('href', /#msg-2$/);
+  await page.keyboard.press('Home');
+  await expect(tip(page)).toContainText('提问 1 / 3');
+  await page.evaluate(() => {
+    const f = window.railFixture;
+    f.publish([f.messages[0]!, f.messages[2]!, f.messages[1]!]);
+  });
+  await expect(tip(page)).toContainText('提问 2 / 3');
+  await expect(tip(page)).toContainText('#3');
+  await page.keyboard.press('Enter');
+  expect(await page.evaluate(() => window.railFixture.calls.at(-1)?.messageId)).toBe('msg-2');
+  await page.evaluate(() => window.railFixture.reportReading({ conversationId: 'rail-fixture', messageId: 'msg-2' }));
+  await expect(option(page, 2)).toHaveAttribute('aria-current', 'location');
+  await page.evaluate(() => window.railFixture.publish([window.railFixture.messages[0]!]));
+  await expect(viewport.locator('[aria-current]')).toHaveCount(0);
+  await page.evaluate(() => window.railFixture.publish(window.railFixture.messages));
+  await expect(option(page, 3)).toBeVisible();
+  await expect(viewport.locator('[aria-current]')).toHaveCount(0);
+  await page.evaluate(() => window.railFixture.reportReading({ conversationId: 'rail-fixture', messageId: 'msg-2' }));
+  await expect(option(page, 3)).toHaveAttribute('aria-current', 'location');
 });
 
 test('index revisions keep message identity, render preview text safely and isolate conversations', async ({ page }) => {

@@ -62,14 +62,30 @@ export function mountRail(
   let describedRow: Element | undefined;
   let previewTimer = 0;
   let statusTimer = 0;
+  let progressTimer = 0;
+  let statusTarget: MessageId | null = null;
+  let restoringFocus = false;
   let frame = 0;
   let revision = 0;
-  let pending: AbortController | null = null;
+  let pending: { messageId: MessageId; controller: AbortController } | null = null;
+
+  function stopLocate() {
+    win.clearTimeout(progressTimer);
+    const previous = pending;
+    pending = null;
+    previous?.controller.abort();
+  }
+
+  function clearStatus() {
+    win.clearTimeout(statusTimer);
+    statusTarget = null;
+    status.textContent = '';
+  }
 
   function hidePreview() {
     win.clearTimeout(previewTimer);
     previewId = null;
-    preview.element.hidden = true;
+    preview.hide();
     describedRow?.removeAttribute('aria-describedby');
     describedRow = undefined;
   }
@@ -144,12 +160,18 @@ export function mountRail(
   function updateItems() {
     const anchor = cursor ?? previewId ?? active;
     const oldPosition = list.indexOf(anchor);
+    const focused = root.activeElement;
+    const focusedId = list.itemFrom(focused)?.messageId ?? null;
+    const oldFocusPosition = list.indexOf(focusedId);
+    const previouslyRead = readingId !== null && tickForMessage.has(readingId);
+    let stillRead = false;
     const role = prefs.messageRole === 'assistant' ? 'assistant' : 'user';
     const ticks: NavigationItem[] = [];
     let question: MessageId | null = null;
     tickForMessage.clear();
     for (const item of directory?.messagesWith(indexedItems) ?? indexedItems) {
       if (item.conversationId !== conversationId) continue;
+      if (item.messageId === readingId) stillRead = true;
       if (item.role === role) {
         ticks.push(item);
         tickForMessage.set(item.messageId, item.messageId);
@@ -159,6 +181,12 @@ export function mountRail(
       }
     }
     list.setItems(ticks);
+    if (previouslyRead && !stillRead) readingId = null;
+    if (pending && list.indexOf(pending.messageId) < 0) stopLocate();
+    const lostNotice = statusTarget !== null && list.indexOf(statusTarget) < 0;
+    const focusWasInNotice = lostNotice && status.contains(focused);
+    if (lostNotice) clearStatus();
+    if (previewId !== null && list.indexOf(previewId) < 0) hidePreview();
     if (list.indexOf(cursor) < 0) cursor = null;
     updateChrome();
     if (!followReading() && !browsingEarlier && oldPosition !== list.indexOf(anchor)) list.ensureVisible(anchor);
@@ -170,6 +198,15 @@ export function mountRail(
         hidePreview();
         list.element.scrollTop = 0;
       }
+    }
+    // A virtual row is reused at the same ordinal. Keep keyboard focus tied to the message identity.
+    if (!nav.hidden && (focusWasInNotice || (focusedId !== null && oldFocusPosition !== list.indexOf(focusedId)))) {
+      cursor = list.indexOf(focusedId) < 0 ? null : focusedId;
+      restoringFocus = true;
+      if (list.items.length) list.element.focus({ preventScroll: true });
+      else if (!older.hidden && !older.disabled) older.focus({ preventScroll: true });
+      restoringFocus = false;
+      list.ensureVisible(cursor);
     }
     render();
     const shown = list.items[list.indexOf(previewId)];
@@ -184,8 +221,8 @@ export function mountRail(
     if (prefs.hidden || !prefs.previewEnabled || filterChanged) hidePreview();
     if (prefs.hidden || filterChanged) {
       cursor = null;
-      pending?.abort();
-      status.textContent = '';
+      stopLocate();
+      clearStatus();
     }
     if (filterChanged) {
       updateItems();
@@ -198,41 +235,45 @@ export function mountRail(
     if (shown && prefs.previewLength !== previous.previewLength) showPreview(shown);
   }
 
-  function announce(message: string, href?: string | null) {
+  function announce(message: string, href?: string | null, target: MessageId | null = null) {
     hidePreview();
+    clearStatus();
+    statusTarget = target;
     status.textContent = message;
-    win.clearTimeout(statusTimer);
     if (href) addMessageLink(status, href);
-    else statusTimer = win.setTimeout(() => { status.textContent = ''; }, 3500);
+    else statusTimer = win.setTimeout(clearStatus, 3500);
   }
 
   async function locate(item: NavigationItem) {
-    pending?.abort();
+    stopLocate();
     const operation = new AbortController();
-    pending = operation;
+    pending = { messageId: item.messageId, controller: operation };
     hidePreview();
-    win.clearTimeout(statusTimer);
-    status.textContent = '';
+    clearStatus();
     const label = item.role === 'assistant' ? '回答' : '提问';
     const href = services.navigation.messageLink?.(item);
     const progressText = href ? '正在由 ChatGPT 定位' + label + '…' : '正在定位' + label + '。若页面停在空白处，请在对话中轻滚一下。';
-    const progressTimer = win.setTimeout(() => {
-      if (!operation.signal.aborted && !signal.aborted) status.textContent = progressText;
+    progressTimer = win.setTimeout(() => {
+      if (!operation.signal.aborted && !signal.aborted) {
+        clearStatus();
+        statusTarget = item.messageId;
+        status.textContent = progressText;
+      }
     }, 600);
     try {
       const result = await services.navigation.locate({ conversationId, messageId: item.messageId }, operation.signal);
       if (operation.signal.aborted || signal.aborted || list.indexOf(item.messageId) < 0) return;
       if (!result.ok && result.error.code !== 'ABORTED') {
         announce(result.error.code === 'NOT_RENDERED'
-          ? '此' + label + '尚未显示。请确认当前对话分支，或稍后重试。' : '暂时无法定位此' + label, href);
+          ? '此' + label + '尚未显示。请确认当前对话分支，或稍后重试。' : '暂时无法定位此' + label, href, item.messageId);
       }
     } catch {
-      if (!operation.signal.aborted && !signal.aborted) announce('暂时无法定位此消息');
+      if (!operation.signal.aborted && !signal.aborted) announce('暂时无法定位此消息', null, item.messageId);
     } finally {
-      win.clearTimeout(progressTimer);
-      if (pending === operation) {
+      if (pending?.controller === operation) {
+        win.clearTimeout(progressTimer);
         pending = null;
-        if (status.textContent === progressText) status.textContent = '';
+        if (statusTarget === item.messageId && status.textContent === progressText) clearStatus();
       }
     }
   }
@@ -248,7 +289,8 @@ export function mountRail(
 
   list.element.addEventListener('keydown', (event) => {
     if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey || event.isComposing) return;
-    const index = Math.max(0, list.indexOf(cursor ?? active));
+    const target = list.itemFrom(event.target)?.messageId ?? cursor;
+    const index = list.indexOf(target ?? active);
     switch (event.key) {
       case 'ArrowDown': moveCursor(index + 1); break;
       case 'ArrowUp': moveCursor(index - 1); break;
@@ -258,7 +300,7 @@ export function mountRail(
       case 'End': moveCursor(list.items.length - 1); break;
       case 'Enter':
       case ' ': {
-        const item = list.items[index];
+        const item = list.items[list.indexOf(target)];
         if (item && !event.repeat) void locate(item);
         break;
       }
@@ -270,7 +312,7 @@ export function mountRail(
   }, { signal });
 
   list.element.addEventListener('focus', () => {
-    if (list.element.matches(':focus-visible')) moveCursor(browsingEarlier ? 0 : Math.max(0, list.indexOf(active)));
+    if (!restoringFocus && list.element.matches(':focus-visible')) moveCursor(browsingEarlier ? 0 : Math.max(0, list.indexOf(active)));
   }, { signal });
   list.element.addEventListener('blur', () => { cursor = null; hidePreview(); render(); }, { signal });
   list.element.addEventListener('click', (event) => {
@@ -356,7 +398,7 @@ export function mountRail(
     const unsubscribe = directory?.subscribe(updateItems);
     signal.addEventListener('abort', () => {
       unsubscribe?.();
-      pending?.abort();
+      stopLocate();
       resize.disconnect();
       win.cancelAnimationFrame(frame);
       win.clearTimeout(previewTimer);

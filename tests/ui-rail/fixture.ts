@@ -39,7 +39,7 @@ function feed<T>(initial: T) {
   };
 }
 
-function start(count: number, mixed: boolean, legacy = false) {
+function start(count: number, mixed: boolean, legacy = false, nativeLinks = false) {
   const port = document.createElement('main');
   port.style.cssText = 'position:fixed;inset:64px 15% 48px;overflow:auto;overflow-anchor:none;scroll-behavior:auto';
   const anchors = new Map<string, HTMLElement>();
@@ -70,8 +70,9 @@ function start(count: number, mixed: boolean, legacy = false) {
   });
   const reading = feed<MessageRef | null>(null);
   const calls: MessageRef[] = [];
+  const signals: (AbortSignal | undefined)[] = [];
   let mode: 'success' | 'missing' | 'hold' | 'stationary' = 'success';
-  let release: (() => void) | undefined;
+  let release: ((fail: boolean) => void) | undefined;
   const repository: Pick<MessageRepository, 'watchIndex'> = {
     watchIndex(id, signal) {
       if (id !== conversationId) throw new Error('wrong fixture conversation');
@@ -84,7 +85,8 @@ function start(count: number, mixed: boolean, legacy = false) {
     const bounds = port.getBoundingClientRect();
     port.scrollTop += target.getBoundingClientRect().top - (bounds.top + bounds.height * 0.28) + extra;
   }
-  const navigation: Pick<NavigationService, 'locate' | 'watchReading'> = {
+  const navigation: Pick<NavigationService, 'locate' | 'watchReading' | 'messageLink'> = {
+    ...(nativeLinks && { messageLink: (target: MessageRef) => 'https://turnmap.example/fixture#' + target.messageId }),
     ...(!legacy && {
       watchReading(id: string, signal: AbortSignal) {
         if (id !== conversationId) throw new Error('wrong reading conversation');
@@ -104,11 +106,12 @@ function start(count: number, mixed: boolean, legacy = false) {
         return reading.watch(signal);
       },
     }),
-    async locate(ref): Promise<Result<void>> {
+    async locate(ref, signal): Promise<Result<void>> {
       calls.push({ ...ref });
+      signals.push(signal);
       if (mode === 'hold') {
         // Deliberately misbehaving transport. A superseded success must still be ignored by the UI.
-        await new Promise<void>((resolve) => { release = resolve; });
+        if (await new Promise<boolean>((resolve) => { release = resolve; })) throw new Error('Late fixture failure');
         return { ok: true, value: undefined };
       }
       if (mode === 'missing' || !anchors.has(ref.messageId)) {
@@ -123,7 +126,8 @@ function start(count: number, mixed: boolean, legacy = false) {
     readAt, calls, abort: () => scope.abort(), closed: () => index.closed() && (legacy || reading.closed()),
     setPreferences: rail.setPreferences,
     mode(value: typeof mode) { mode = value; },
-    release: () => release?.(),
+    release: (fail = false) => release?.(fail),
+    wasAborted: (index: number) => signals[index]?.aborted,
     reportReading: reading.publish,
     publish(items: readonly NavigationItem[] | null, id = conversationId, revision = version + 1) {
       index.publish(items === null ? null : {
