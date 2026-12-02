@@ -1,5 +1,5 @@
-import type { ConversationIndex, PanelServices, TopicGroup } from '../../../shared';
-import { buildOutline, outlineList, type OutlineControls } from '../toc/outline';
+import type { ConversationIndex, MessageRole, PanelServices, TopicGroup } from '../../../shared';
+import { buildOutline, filterOutline, outlineList, type OutlineControls } from '../toc/outline';
 import { button, element, type RunWrite } from './dom';
 
 export class TopicsView {
@@ -10,7 +10,7 @@ export class TopicsView {
   constructor(private readonly doc: Document, private readonly repository: PanelServices['repository'],
     private readonly signal: AbortSignal, private readonly refresh: () => void, private readonly write: RunWrite) {}
 
-  render(index: ConversationIndex | null, controls: OutlineControls) {
+  render(index: ConversationIndex | null, controls: OutlineControls, role?: MessageRole) {
     const doc = this.doc;
     const fragment = doc.createDocumentFragment();
     if (!index?.topics?.length) {
@@ -64,14 +64,15 @@ export class TopicsView {
       if (open) {
         let expanded = this.branches.get(topic.id);
         if (!expanded) this.branches.set(topic.id, expanded = new Set());
-        const nodes = buildOutline(index.items, members).roots;
+        const nodes = filterOutline(buildOutline(index.items, members).roots, '', role);
         if (nodes.length) card.append(outlineList(doc, nodes, {
           ...controls, isExpanded: node => expanded.has(node.key), toggle: node => {
             if (expanded.has(node.key)) expanded.delete(node.key); else expanded.add(node.key);
             this.refresh();
           },
         }));
-        else card.append(element(doc, 'p', 'tm-empty', '此主题尚无已收录的消息。'));
+        else card.append(element(doc, 'p', 'tm-empty', role && numbers.length
+          ? '此主题没有符合当前筛选的消息。' : '此主题尚无已收录的消息。'));
       }
       fragment.append(card);
     }

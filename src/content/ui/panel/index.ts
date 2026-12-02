@@ -1,4 +1,5 @@
-import type { ConversationIndex, IndexStatus, MessageRef, MessageRole, MountPanel } from '../../../shared';
+import { DEFAULT_SETTINGS, type ConversationIndex, type IndexStatus, type MessageRef, type MessageRole,
+  type MountPanel, type TurnMapSettings } from '../../../shared';
 import { BookmarksView, savedTargets } from '../bookmarks';
 import { buildOutline, filterOutline, messageTarget, outlineList, targetKey, type OutlineControls } from '../toc/outline';
 import { TocPosition } from '../toc/position';
@@ -23,6 +24,7 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
   const queries = { search: '', toc: '' };
   const foldedMatches = new Set<string>();
   const roles: Record<'search' | 'toc', MessageRole | undefined> = { search: undefined, toc: undefined };
+  let globalRole = DEFAULT_SETTINGS.messageRole;
   let tab: Tab = 'search';
   let index: ConversationIndex | null = null;
   let received = false;
@@ -41,6 +43,28 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
   let restoreToc = false;
   let filterScroll = 0;
   const search = new PanelSearch(conversationId, services.search, render);
+  const exportButton = services.openOptions
+    ? button(doc, '导出', '导出搜索结果', () => void openFeature('export'), 'tm-head-action') : null;
+  if (exportButton) {
+    exportButton.hidden = true;
+    ui.close.before(exportButton, button(doc, '设置', '插件设置', () => void openFeature('settings'), 'tm-head-action'));
+  }
+
+  async function openFeature(section: 'settings' | 'export') {
+    if (!services.openOptions || signal.aborted) return;
+    const role = effectiveRole('search');
+    const context = section === 'export' ? { conversationId, query: queries.search, ...(role && { role }) } : { conversationId };
+    const from = tab;
+    ui.notice.textContent = '';
+    let error = '';
+    try {
+      const result = await services.openOptions(section, context);
+      if (!result.ok) error = errorMessage(result.error);
+    } catch {
+      error = section === 'export' ? '无法打开导出页面。' : '无法打开插件设置。';
+    }
+    if (error && !signal.aborted && !ui.panel.hidden && tab === from) ui.notice.textContent = error;
+  }
 
   const write: RunWrite = async (operation, committed) => {
     if (busy || signal.aborted) return;
@@ -64,7 +88,17 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
   const bookmarks = new BookmarksView(doc, services.repository, signal, render, write);
   const topics = new TopicsView(doc, services.repository, signal, render, write);
 
-  function filtering() { return Boolean(roles.toc || queries.toc.trim()); }
+  function effectiveRole(mode: 'search' | 'toc') {
+    return globalRole === 'all' ? roles[mode] : globalRole;
+  }
+
+  function showRole(mode: 'search' | 'toc') {
+    ui.role.value = effectiveRole(mode) ?? '';
+    ui.role.disabled = globalRole !== 'all';
+    ui.role.title = ui.role.disabled ? '由插件设置中的显示消息选项决定' : '';
+  }
+
+  function filtering() { return Boolean(effectiveRole('toc') || queries.toc.trim()); }
 
   function prepareOutline() {
     if (!outlineDirty) return;
@@ -157,18 +191,19 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
     }
     if (search.busy) fragment.append(element(doc, 'p', 'tm-empty', '正在搜索…'));
     if (search.error) fragment.append(element(doc, 'p', 'tm-empty', search.error),
-      button(doc, '重新搜索', '重新搜索', () => search.start(queries.search, roles.search, 0)));
+      button(doc, '重新搜索', '重新搜索', () => search.start(queries.search, effectiveRole('search'), 0)));
   }
 
   function render() {
     if (signal.aborted || ui.panel.hidden) return;
+    if (exportButton) exportButton.hidden = tab !== 'search' || !queries.search.trim();
     const fragment = doc.createDocumentFragment();
     if (indexError) fragment.append(element(doc, 'p', 'tm-empty', indexError));
     if (readingError && tab === 'toc') fragment.append(element(doc, 'p', 'tm-empty', readingError));
     if (tab === 'search') searchBody(fragment);
     else if (tab === 'toc') {
       prepareOutline();
-      const nodes = filterOutline(outline.roots, queries.toc, roles.toc);
+      const nodes = filterOutline(outline.roots, queries.toc, effectiveRole('toc'));
       if (nodes.length) {
         const actions = controls();
         fragment.append(outlineList(doc, nodes, !queries.toc.trim() ? actions : {
@@ -182,8 +217,9 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
         : filtering() ? '没有匹配的目录项。' : '尚无已收录的消息。'));
     } else if (tab === 'bookmarks') {
       prepareOutline();
+      const role = globalRole === 'all' ? undefined : globalRole;
       const current = reading ? outline.byKey.get(reading) : undefined;
-      if (current && (!current.heading || services.repository.putBookmarkDetails)) {
+      if (current && (!role || current.role === role) && (!current.heading || services.repository.putBookmarkDetails)) {
         const verb = keys.has(current.key) ? '取消收藏当前节点' : '收藏当前节点';
         const saveCurrent = button(doc, verb, verb + ' ' + current.label, () => controls().bookmark(current));
         saveCurrent.disabled = busy;
@@ -193,8 +229,8 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
           select('toc'); ui.input.focus({ preventScroll: true });
         }));
       }
-      fragment.append(bookmarks.render(saved, outline.byKey, locate, Boolean(services.navigation.supportsHeadingTargets), busy));
-    } else fragment.append(topics.render(index, controls()));
+      fragment.append(bookmarks.render(saved, outline.byKey, locate, Boolean(services.navigation.supportsHeadingTargets), busy, role));
+    } else fragment.append(topics.render(index, controls(), globalRole === 'all' ? undefined : globalRole));
     replaceBody(root, ui.body, fragment);
     if (tab === 'toc' && restoreToc && index?.items.length) {
       ui.body.scrollTop = filtering() ? filterScroll : position.top;
@@ -248,10 +284,10 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
       ui.input.value = queries[tab];
       ui.input.placeholder = tab === 'search' ? '搜索对话' : '筛选目录';
       ui.input.setAttribute('aria-label', ui.input.placeholder);
-      ui.role.value = roles[tab] ?? '';
+      showRole(tab);
     }
     if (tab === 'toc') { restoreToc = true; openAncestors(); }
-    if (tab === 'search') search.start(queries.search, roles.search);
+    if (tab === 'search') search.start(queries.search, effectiveRole('search'));
     else render();
   }
 
@@ -265,16 +301,19 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
     if (focus) ui.launcher.focus({ preventScroll: true });
   }
 
-  ui.launcher.onclick = () => {
-    const next = tab;
+  function open(next: Tab) {
+    if (signal.aborted) return;
     // Select while hidden so an empty or hidden scroll box cannot overwrite its saved position.
-    select(next);
-    ui.panel.hidden = false;
-    ui.launcher.hidden = true;
-    ui.launcher.setAttribute('aria-expanded', 'true');
-    render();
+    if (ui.panel.hidden || tab !== next) select(next);
+    if (ui.panel.hidden) {
+      ui.panel.hidden = false;
+      ui.launcher.hidden = true;
+      ui.launcher.setAttribute('aria-expanded', 'true');
+      render();
+    }
     (ui.tools.hidden ? ui.buttons.get(tab)! : ui.input).focus({ preventScroll: true });
-  };
+  }
+  ui.launcher.onclick = () => open(tab);
   ui.close.onclick = () => close(true);
   ui.panel.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !event.isComposing) {
@@ -297,9 +336,9 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
     if (tab !== 'search' && tab !== 'toc') return;
     remember();
     queries[tab] = ui.input.value;
-    roles[tab] = ui.role.value === 'user' || ui.role.value === 'assistant' ? ui.role.value : undefined;
+    if (globalRole === 'all') roles[tab] = ui.role.value === 'user' || ui.role.value === 'assistant' ? ui.role.value : undefined;
     ui.body.scrollTop = 0;
-    if (tab === 'search') search.start(queries.search, roles.search);
+    if (tab === 'search') search.start(queries.search, effectiveRole('search'));
     else { foldedMatches.clear(); filterScroll = 0; restoreToc = !filtering(); render(); }
   }
   ui.input.oninput = event => { if (!(event instanceof InputEvent && event.isComposing)) applyFilters(); };
@@ -335,7 +374,7 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
         if (tab === 'toc' && !ui.panel.hidden) openAncestors();
         if (!ui.panel.hidden && tab === 'search' && queries.search.trim() &&
             (revisionChanged || (search.page && search.page.revision !== next?.revision))) {
-          search.start(queries.search, roles.search);
+          search.start(queries.search, effectiveRole('search'));
         } else render();
       }
     } catch { if (!signal.aborted) { indexError = '索引服务暂时不可用。'; render(); } }
@@ -366,6 +405,28 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
       }
     } catch { if (!signal.aborted) { reading = null; readingError = '阅读位置暂时不可用。'; render(); } }
   }
+  function setPreferences(settings: TurnMapSettings) {
+    if (signal.aborted) return;
+    ui.layer.dataset.theme = settings.theme;
+    ui.layer.dataset.side = settings.side;
+    if (globalRole === settings.messageRole) return;
+    remember();
+    globalRole = settings.messageRole;
+    if (ui.panel.hidden) return;
+    if (tab === 'search' || tab === 'toc') showRole(tab);
+    if (tab === 'search') {
+      search.start(queries.search, effectiveRole('search'));
+      return;
+    }
+    if (tab === 'toc') {
+      foldedMatches.clear();
+      filterScroll = 0;
+      restoreToc = true;
+    }
+    render();
+  }
+  setPreferences(DEFAULT_SETTINGS);
   void watchIndex();
   void watchReading();
+  return { setPreferences, openSearch: () => open('search') };
 };

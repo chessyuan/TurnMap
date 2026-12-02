@@ -1,4 +1,4 @@
-import type { Bookmark, BookmarkUpdate, ConversationIndex, MessageRef, PanelServices } from '../../../shared';
+import type { Bookmark, BookmarkUpdate, ConversationIndex, MessageRef, MessageRole, PanelServices } from '../../../shared';
 import { button, element, roleLabel, type RunWrite } from '../panel/dom';
 import { messageTarget, targetKey, type OutlineNode } from '../toc/outline';
 
@@ -16,7 +16,7 @@ export class BookmarksView {
     private readonly signal: AbortSignal, private readonly refresh: () => void, private readonly write: RunWrite) {}
 
   render(saved: readonly Bookmark[], nodes: ReadonlyMap<string, OutlineNode>, locate: (target: MessageRef) => void,
-    headingJumps: boolean, busy: boolean) {
+    headingJumps: boolean, busy: boolean, role?: MessageRole) {
     const doc = this.doc;
     const fragment = doc.createDocumentFragment();
     const tags = new Set([...categories, ...saved.flatMap(bookmark => bookmark.tags ?? [])]);
@@ -38,6 +38,10 @@ export class BookmarksView {
       if (this.filter && !bookmark.tags?.includes(this.filter)) continue;
       const key = targetKey(bookmark);
       const node = nodes.get(key);
+      if (role) {
+        const source = node ?? nodes.get(targetKey({ conversationId: bookmark.conversationId, messageId: bookmark.messageId }));
+        if (source?.role !== role) continue;
+      }
       const label = node?.label ?? (bookmark.headingId ? '已收藏的标题' : '已收藏的消息');
       const li = element(doc, 'li', 'tm-topic');
       const row = element(doc, 'div', 'tm-row');
@@ -63,7 +67,10 @@ export class BookmarksView {
       list.append(li);
     }
     fragment.append(list);
-    if (!list.childElementCount) fragment.append(element(doc, 'p', 'tm-empty', this.filter ? '此标签下尚无收藏。' : '还没有收藏。'));
+    if (!list.childElementCount) {
+      const message = role && saved.length ? '没有符合当前筛选的收藏。' : this.filter ? '此标签下尚无收藏。' : '还没有收藏。';
+      fragment.append(element(doc, 'p', 'tm-empty', message));
+    }
     return fragment;
   }
 
