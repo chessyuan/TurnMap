@@ -136,8 +136,10 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
     const request = jump = new AbortController();
     ui.notice.textContent = '';
     try {
-      const result = await services.navigation.locate(messageTarget(target), request.signal);
+      const result = await services.navigation.locate(messageTarget(target), AbortSignal.any([request.signal, signal]));
       if (request.signal.aborted || signal.aborted) return;
+      // Closing the narrow drawer after success must leave the verified reading position active.
+      jump = undefined;
       if (!result.ok) ui.notice.textContent = errorMessage(result.error);
       else if (doc.defaultView?.matchMedia('(max-width: 480px)').matches) close(true);
     } catch { if (!request.signal.aborted) ui.notice.textContent = '定位服务暂时不可用。'; }

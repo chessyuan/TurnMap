@@ -1,11 +1,27 @@
 import type { MessageRef, Result } from '../../../shared';
+import { holdLanding, listenForScrollIntent, type Landing } from './anchor';
 import { boundPage, conversationRoot, problem } from './page';
 import { scrollContainer, visibleBounds } from './scroll';
 import { IndexedScroll } from './seek';
 import { findTurnShell, TurnReader, type NodeOwners } from './turns';
 
 export type ReadMessageOrder = (id: string, signal?: AbortSignal) => Promise<Result<readonly string[]>>;
-const notRendered = (): Result<void> => ({ ok: false, error: problem('NOT_RENDERED') });
+const notRendered = (): Result<never> => ({ ok: false, error: problem('NOT_RENDERED') });
+const activeJumps = new WeakMap<Document, () => void>();
+const center = { block: 'center', inline: 'nearest', behavior: 'instant' } as const;
+
+export function cancelJump(doc: Document) { activeJumps.get(doc)?.(); }
+
+function alignMessage(doc: Document, element: Element, scroller: Element) {
+  const bounds = scroller === doc.scrollingElement || scroller === doc.documentElement ? null : visibleBounds(doc, scroller);
+  const top = bounds?.top ?? 0;
+  const height = (bounds?.bottom ?? doc.defaultView!.innerHeight) - top;
+  if (element.getBoundingClientRect().height <= height) { element.scrollIntoView(center); return; }
+  // Put the first line of an oversized turn in reading space below the sticky chat header.
+  element.scrollIntoView({ ...center, block: 'start' });
+  const offset = element.getBoundingClientRect().top - top - Math.min(96, height / 4);
+  if (offset < -1) scroller.scrollTo({ top: scroller.scrollTop + offset, behavior: 'instant' });
+}
 
 function pause(view: Window, ms: number, signal?: AbortSignal) {
   return new Promise<void>(resolve => {
@@ -28,61 +44,84 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
       target.headingId !== undefined && (typeof target.headingId !== 'string' || !target.headingId.trim())) {
     return { ok: false, error: problem('INVALID_INPUT') };
   }
-  const view = doc.defaultView!;
+  cancelJump(doc);
+  const life = new AbortController();
+  const stop = () => {
+    life.abort();
+    if (activeJumps.get(doc) === stop) activeJumps.delete(doc);
+  };
+  activeJumps.set(doc, stop);
+  signal?.addEventListener('abort', stop, { once: true, signal: life.signal });
   const reader = new TurnReader(target.conversationId, owners);
-  const deadline = Date.now() + 15_000;
+  const seek = (recovering = false) => seekMessage(doc, target, reader, life.signal, readOrder, recovering);
+  const first = await seek();
+  if (!first.ok) { stop(); return first; }
+  if (life.signal.aborted) return { ok: false, error: problem('ABORTED') };
+  const find = () => {
+    const root = conversationRoot(doc);
+    return root ? reader.find(root, target.messageId, target.headingId) : undefined;
+  };
+  holdLanding(doc, target.conversationId, first.value, life.signal, stop, find, () => seek(true));
+  return { ok: true, value: undefined };
+}
+
+async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader, signal: AbortSignal,
+  readOrder: ReadMessageOrder | undefined, recovering: boolean): Promise<Result<Landing>> {
+  const view = doc.defaultView!;
+  const started = Date.now();
+  const deadline = started + 15_000;
   let seeker: IndexedScroll | undefined;
   let orderRequest: AbortController | undefined;
   let order: Result<readonly string[]> | undefined;
-  let aim: { element: Element; scroller: Element; top: number; scrollTop: number; at: number } | undefined;
+  let aim: (Landing & { scrollTop: number; at: number }) | undefined;
   let shell: Element | undefined;
   let shellAt = 0;
   let lastMove = Date.now();
   let origin: { scroller: Element; top: number } | undefined;
   let reached = false;
   let userInputAt: number | undefined;
-  const center = { block: 'center', inline: 'nearest', behavior: 'instant' } as const;
+  let inputAfterAim = false;
   const remember = (scroller: Element) => { origin ??= { scroller, top: scroller.scrollTop }; };
-  const onInput = (event: Event) => { if (event.isTrusted) userInputAt = Date.now(); };
-  const onKey = (event: KeyboardEvent) => {
-    if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(event.key)) onInput(event);
-  };
-  doc.addEventListener('wheel', onInput, { capture: true, passive: true });
-  doc.addEventListener('touchmove', onInput, { capture: true, passive: true });
-  doc.addEventListener('keydown', onKey, true);
+  const inputs = new AbortController();
+  listenForScrollIntent(doc, event => {
+    if (!event.isTrusted) return;
+    userInputAt = Date.now();
+    inputAfterAim = !!aim;
+  }, inputs.signal);
   try {
     while (Date.now() < deadline) {
       const active = boundPage(doc, target.conversationId, signal);
       if (!active.ok) return active;
+      if (inputAfterAim) return { ok: false, error: problem('ABORTED') };
       const root = conversationRoot(doc);
       if (!root) return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
       const exact = reader.find(root, target.messageId, target.headingId);
       const now = Date.now();
       if (exact) {
-        if (aim && visibleBounds(doc, exact)) {
-          reached = true;
-          return { ok: true, value: undefined };
-        }
         const top = exact.getBoundingClientRect().top;
         const scroller = scrollContainer(doc, exact);
         if (aim?.element === exact && aim.scroller === scroller) {
           const scrollDelta = scroller.scrollTop - aim.scrollTop;
           // A moved viewport with an unchanged content offset is an independent scroll.
           // Correct layout shifts, but leave a reader who has already moved on in place.
-          if ((userInputAt !== undefined && userInputAt >= aim.at) ||
-              (Math.abs(scrollDelta) > 1 && Math.abs(top - aim.top + scrollDelta) <= 1)) {
+          if (Math.abs(scrollDelta) > 1 && Math.abs(top - aim.top + scrollDelta) <= 1) {
             userInputAt = now;
             return { ok: false, error: problem('ABORTED') };
           }
         }
         if (aim?.element !== exact || aim.scroller !== scroller || Math.abs(top - aim.top) > 1) {
           remember(scroller);
-          exact.scrollIntoView(center);
+          alignMessage(doc, exact, scroller);
           aim = { element: exact, scroller, top: exact.getBoundingClientRect().top, scrollTop: scroller.scrollTop, at: now };
+        } else if (visibleBounds(doc, exact)) {
+          reached = true;
+          return { ok: true, value: { element: exact, scroller, top: aim.top } };
         } else if (now - aim.at >= 400) return notRendered();
         await pause(view, 64, signal);
         continue;
       }
+      // A render may detach the real message for a frame before placing its replacement.
+      if (recovering && now - started < 350) { await pause(view, 64, signal); continue; }
       const parent = target.headingId ? reader.find(root, target.messageId) : undefined;
       // A fully rendered message may have been edited. Only its exact heading can complete a jump.
       if (parent && !readOrder && !shell) return notRendered();
@@ -136,9 +175,7 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
     return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
   } finally {
     orderRequest?.abort();
-    doc.removeEventListener('wheel', onInput, true);
-    doc.removeEventListener('touchmove', onInput, true);
-    doc.removeEventListener('keydown', onKey, true);
+    inputs.abort();
     if (!reached && userInputAt === undefined && origin?.scroller.isConnected && boundPage(doc, target.conversationId, signal).ok) {
       origin.scroller.scrollTo({ top: origin.top, behavior: 'instant' });
     }

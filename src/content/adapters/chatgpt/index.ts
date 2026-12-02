@@ -3,7 +3,7 @@ import { snapshotStream } from '../../observers/stream';
 import { readingStream } from '../../observers/reading';
 import { watchWindows } from '../../observers/windows';
 import { boundPage, currentPage, problem } from './page';
-import { revealMessage, type ReadMessageOrder } from './reveal';
+import { cancelJump, revealMessage, type ReadMessageOrder } from './reveal';
 import { readEarlierWindow } from './scroll';
 import type { NodeOwners } from './turns';
 
@@ -31,6 +31,7 @@ export function createChatGPTAdapter(doc: Document, readOrder?: ReadMessageOrder
       const page = boundPage(doc, id, signal);
       if (!page.ok) return page;
       if (activeReads.has(id)) return { ok: false, error: problem('BUSY') };
+      cancelJump(doc);
       activeReads.add(id);
       try {
         return await readEarlierWindow(doc, id, owners, timestamp, signal);
