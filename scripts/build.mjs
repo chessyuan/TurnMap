@@ -22,4 +22,5 @@ await Promise.all([
   copyFile(new URL('manifest.json', root), new URL('dist/manifest.json', root)),
   copyFile(new URL('src/options/index.html', root), new URL('dist/options.html', root)),
   copyFile(new URL('src/options/styles.css', root), new URL('dist/options.css', root)),
+  copyFile(new URL('node_modules/@zip.js/zip.js/LICENSE', root), new URL('dist/zip-js-LICENSE.txt', root)),
 ]);

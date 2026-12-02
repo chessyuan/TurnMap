@@ -1,6 +1,6 @@
 {
   "name": "turnmap",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "type": "module",
   "engines": {
@@ -24,5 +24,8 @@
     "happy-dom": "21.0.4",
     "typescript": "6.0.3",
     "vitest": "4.1.9"
+  },
+  "dependencies": {
+    "@zip.js/zip.js": "2.25.1"
   }
 }
