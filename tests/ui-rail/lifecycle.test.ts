@@ -28,7 +28,7 @@ it('reports an index failure without rendering provider message text or leaving 
   };
   mountRail(root, 'c', { repository: { watchIndex }, navigation: { locate: vi.fn() } }, scope.signal);
   try {
-    await vi.waitFor(() => expect(root.querySelector('[role="status"]')?.textContent).toBe('暂时无法读取提问索引'));
+    await vi.waitFor(() => expect(root.querySelector('[role="status"]')?.textContent).toBe('暂时无法读取消息索引'));
     expect(root.textContent).not.toContain('private-fixture-text');
   } finally {
     scope.abort();

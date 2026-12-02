@@ -1,5 +1,4 @@
 import { mountRail } from '../../src/content/ui/rail';
-import type { RailPreferences } from '../../src/content/ui/rail';
 import type {
   ConversationIndex, MessageRef, MessageRepository, NavigationItem, NavigationService, Result,
 } from '../../src/shared';
@@ -73,7 +72,6 @@ function start(count: number, mixed: boolean, legacy = false) {
   const calls: MessageRef[] = [];
   let mode: 'success' | 'missing' | 'hold' | 'stationary' = 'success';
   let release: (() => void) | undefined;
-  const preferences: RailPreferences[] = [];
   const repository: Pick<MessageRepository, 'watchIndex'> = {
     watchIndex(id, signal) {
       if (id !== conversationId) throw new Error('wrong fixture conversation');
@@ -120,11 +118,9 @@ function start(count: number, mixed: boolean, legacy = false) {
       return { ok: true, value: undefined };
     },
   };
-  const rail = mountRail(shadow, conversationId, { repository, navigation }, scope.signal, {
-    onPreferencesChange: (p) => preferences.push(p),
-  });
+  const rail = mountRail(shadow, conversationId, { repository, navigation }, scope.signal);
   return {
-    readAt, calls, preferences, abort: () => scope.abort(), closed: () => index.closed() && (legacy || reading.closed()),
+    readAt, calls, abort: () => scope.abort(), closed: () => index.closed() && (legacy || reading.closed()),
     setPreferences: rail.setPreferences,
     mode(value: typeof mode) { mode = value; },
     release: () => release?.(),
