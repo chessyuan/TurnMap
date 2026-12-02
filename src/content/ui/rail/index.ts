@@ -59,6 +59,7 @@ export function mountRail(
   const tickForMessage = new Map<MessageId, MessageId>();
   let cursor: MessageId | null = null;
   let previewId: MessageId | null = null;
+  let hoverPoint: { pointerId: number; x: number; y: number; messageId: MessageId } | undefined;
   let describedRow: Element | undefined;
   let previewTimer = 0;
   let statusTimer = 0;
@@ -325,16 +326,28 @@ export function mountRail(
       void locate(item);
     }
   }, { signal });
-  list.element.addEventListener('pointerover', (event) => {
-    if (event.pointerType === 'touch') return;
+  function sameHoverPoint(event: PointerEvent) {
+    return hoverPoint?.pointerId === event.pointerId && hoverPoint.x === event.clientX && hoverPoint.y === event.clientY;
+  }
+  function hover(event: PointerEvent) {
+    // Layout can retarget a stationary pointer to a recycled tick when the branch changes.
+    if (event.pointerType === 'touch' || sameHoverPoint(event)) return;
     const item = list.itemFrom(event.target);
-    if (item) showPreview(item);
-  }, { signal });
+    if (!item) return;
+    const entered = hoverPoint?.messageId !== item.messageId || event.type === 'pointerover';
+    hoverPoint = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, messageId: item.messageId };
+    if (entered) showPreview(item);
+  }
+  list.element.addEventListener('pointerover', hover, { signal });
+  list.element.addEventListener('pointermove', hover, { passive: true, signal });
   function delayDismiss() {
     win.clearTimeout(previewTimer);
     previewTimer = win.setTimeout(hidePreview, 130);
   }
-  list.element.addEventListener('pointerleave', delayDismiss, { signal });
+  list.element.addEventListener('pointerleave', event => {
+    if (!sameHoverPoint(event)) hoverPoint = undefined;
+    delayDismiss();
+  }, { signal });
   preview.element.addEventListener('pointerenter', () => win.clearTimeout(previewTimer), { signal });
   preview.element.addEventListener('pointerleave', delayDismiss, { signal });
   list.element.addEventListener('scroll', scheduleRender, { passive: true, signal });

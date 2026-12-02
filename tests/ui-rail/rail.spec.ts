@@ -312,7 +312,10 @@ test('a removed target releases its fallback link, hover preview and keyboard ac
   const fallback = page.getByRole('status').getByRole('link');
   await expect(fallback).toHaveAttribute('href', /#msg-5$/);
   await fallback.focus();
-  await option(page, 6).hover();
+  const box = (await option(page, 6).boundingBox())!;
+  const pointer = { clientX: Math.floor(box.x + box.width / 2), clientY: Math.floor(box.y + box.height / 2),
+    pointerId: 1, pointerType: 'mouse' };
+  await page.mouse.move(pointer.clientX, pointer.clientY);
   await expect(tip(page)).toContainText('#6');
   await page.evaluate(() => {
     const f = window.railFixture;
@@ -323,11 +326,16 @@ test('a removed target releases its fallback link, hover preview and keyboard ac
   await expect(page.getByRole('status')).toBeEmpty();
   await expect(viewport).toBeFocused();
   await expect(viewport).not.toHaveAttribute('aria-activedescendant', /.+/);
+  // Chromium may run another hit test at the stationary pointer after the focused notice disappears.
+  await option(page, 6).dispatchEvent('pointerover', pointer);
+  await option(page, 6).dispatchEvent('pointermove', pointer);
   await expect(viewport.locator('[data-focus], [aria-describedby]')).toHaveCount(0);
   await expect(tip(page)).toBeHidden();
   await expect(page.locator('[role="tooltip"]')).toBeEmpty();
   await page.keyboard.press('Enter'); await page.keyboard.press('Space');
   expect(await page.evaluate(() => window.railFixture.calls.map(ref => ref.messageId))).toEqual(['msg-5']);
+  await page.mouse.move(pointer.clientX + 2, pointer.clientY);
+  await expect(tip(page)).toContainText('新分支');
   await page.keyboard.press('End'); await page.keyboard.press('Enter');
   await expect(fallback).toHaveAttribute('href', /#replacement$/);
 });
