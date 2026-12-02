@@ -1,6 +1,6 @@
-import type {
-  Bookmark, BookmarkUpdate, ConversationIndex, IndexStatus, MessageRef, NavigationItem, PanelServices,
-  Result, SearchPage, SearchQuery,
+import {
+  DEFAULT_SETTINGS, type Bookmark, type BookmarkUpdate, type ConversationIndex, type IndexStatus,
+  type MessageRef, type NavigationItem, type PanelServices, type Result, type SearchPage, type SearchQuery, type TurnMapSettings,
 } from '../../src/shared';
 import { mountPanel } from '../../src/content/ui/panel';
 
@@ -70,6 +70,10 @@ export function fixture(root: ShadowRoot, conversationId = 'panel-fixture', extr
   const removes: MessageRef[] = [];
   const renames: { id: string; title: string }[] = [];
   const moves: { ids: readonly string[]; revision: number }[] = [];
+  const options: { calls: Parameters<NonNullable<PanelServices['openOptions']>>[]; result: Result<void> | Error } = {
+    calls: [], result: ok(undefined),
+  };
+  let preferences = DEFAULT_SETTINGS;
   const writes: ((success: boolean) => void)[] = [];
   const ack = <T>(value: T) => new Promise<Result<T>>(resolve => {
     writes.push(success => resolve(success ? ok(value) : { ok: false, error: { code: 'ORDER_CONFLICT', message: '数据已变更，请重试。' } }));
@@ -92,6 +96,11 @@ export function fixture(root: ShadowRoot, conversationId = 'panel-fixture', extr
   };
   const services: PanelServices = {
     repository,
+    ...(!legacy && { openOptions: async (...args: Parameters<NonNullable<PanelServices['openOptions']>>) => {
+      options.calls.push(args);
+      if (options.result instanceof Error) throw options.result;
+      return options.result;
+    } }),
     navigation: {
       async locate(target) { jumps.push(target); return ok(undefined); },
       async *backfill(): AsyncIterable<IndexStatus> {
@@ -105,9 +114,14 @@ export function fixture(root: ShadowRoot, conversationId = 'panel-fixture', extr
       return new Promise(resolve => replies.push(resolve));
     } },
   };
-  mountPanel(root, conversationId, services, lifetime.signal);
+  const controller = mountPanel(root, conversationId, services, lifetime.signal);
+  if (!controller) throw new Error('Expected a controller for a live panel');
   return {
-    requests, jumps, puts, removes, renames, moves, writes, indices, reading, services, root, lifetime,
+    requests, jumps, puts, removes, renames, moves, writes, indices, reading, services, root, lifetime, controller, options,
+    setPreferences(patch: Partial<TurnMapSettings>) {
+      preferences = { ...preferences, ...patch };
+      controller.setPreferences(preferences);
+    },
     get index() { return index; },
     publish(patch: Partial<ConversationIndex>) { index = { ...index, revision: index.revision + 1, ...patch }; indices.publish(ok(index)); },
     reply(call: number, result: Result<SearchPage>) { replies[call]!(result); },

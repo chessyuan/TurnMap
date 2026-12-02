@@ -71,6 +71,133 @@ test('starts collapsed, supports keyboard navigation, and fits phone, tablet and
   await expect(page.getByRole('dialog')).toHaveCount(0);
 });
 
+test('opens and focuses search from the controller and passes the effective query and role to options', async ({ page }) => {
+  const input = page.getByRole('searchbox', { name: '搜索对话' });
+  const role = page.getByLabel('筛选角色');
+  const exportResults = button(page, '导出搜索结果');
+  await page.evaluate(() => window.turnMapPanelTest.controller.openSearch());
+  await expect(input).toBeFocused();
+  await input.fill('   ');
+  await expect(exportResults).toHaveCount(0);
+  await input.fill(' 发布 ');
+  await role.selectOption('user');
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ messageRole: 'assistant' }));
+  await expect(role).toBeDisabled();
+  await expect(role).toHaveValue('assistant');
+  await expect.poll(() => page.evaluate(() => window.turnMapPanelTest.requests.at(-1))).toEqual({
+    conversationId: 'panel-fixture', text: '发布', role: 'assistant', limit: 30,
+  });
+  await exportResults.click();
+  expect(await page.evaluate(() => window.turnMapPanelTest.options.calls.at(-1))).toEqual(
+    ['export', { conversationId: 'panel-fixture', query: ' 发布 ', role: 'assistant' }]);
+  await view(page, '主题');
+  await expect(exportResults).toHaveCount(0);
+  await button(page, '插件设置').click();
+  expect(await page.evaluate(() => window.turnMapPanelTest.options.calls.at(-1))).toEqual(
+    ['settings', { conversationId: 'panel-fixture' }]);
+  await page.evaluate(() => window.turnMapPanelTest.controller.openSearch());
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue(' 发布 ');
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ messageRole: 'all' }));
+  await expect(role).toBeEnabled();
+  await expect(role).toHaveValue('user');
+  await role.selectOption('');
+  await page.evaluate(() => {
+    window.turnMapPanelTest.options.result = { ok: false, error: { code: 'UNAVAILABLE', message: '打开选项页失败。' } };
+  });
+  await exportResults.click();
+  expect(await page.evaluate(() => window.turnMapPanelTest.options.calls.at(-1))).toEqual(
+    ['export', { conversationId: 'panel-fixture', query: ' 发布 ' }]);
+  await expect(page.getByRole('status')).toContainText('打开选项页失败');
+  await page.evaluate(() => {
+    window.turnMapPanelTest.options.result = new Error('disconnected');
+  });
+  await exportResults.click();
+  await expect(page.getByRole('status')).toContainText('无法打开导出页面');
+  await page.evaluate(() => {
+    window.turnMapPanelTest.lifetime.abort();
+    window.turnMapPanelTest.controller.openSearch();
+  });
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('filters navigation live while preserving bookmark records, topic membership and original message ordinals', async ({ page }) => {
+  await page.evaluate(() => {
+    const f = window.turnMapPanelTest;
+    const base = { conversationId: f.index.conversationId, note: '', createdAt: 1, updatedAt: 1 };
+    f.publish({ bookmarks: [{ ...base, messageId: 'q1' }, { ...base, messageId: 'a1', headingId: 'plan' }] });
+    f.reading.publish({ ok: true, value: { conversationId: f.index.conversationId, messageId: 'q1' } });
+  });
+  await open(page);
+  await view(page, '目录');
+  await page.getByLabel('筛选角色').selectOption('user');
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ messageRole: 'assistant' }));
+  await expect(button(page, '定位到 如何安排发布？')).toHaveCount(0);
+  await expect(button(page, '定位到 发布方案')).toContainText('AI · 第 2 条');
+  await expect(button(page, '定位到 风险说明')).toContainText('AI · 第 4 条');
+  await view(page, '收藏');
+  await expect(button(page, '定位到 实施步骤')).toBeVisible();
+  await expect(button(page, '定位到 如何安排发布？')).toHaveCount(0);
+  await expect(button(page, '取消收藏当前节点 如何安排发布？')).toHaveCount(0);
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ messageRole: 'user' }));
+  await expect(button(page, '定位到 如何安排发布？')).toBeVisible();
+  await expect(button(page, '定位到 实施步骤')).toHaveCount(0);
+  await view(page, '主题');
+  const topic = page.getByRole('region', { name: '发布', exact: true });
+  await button(page, '展开主题 发布').click();
+  await expect(topic.getByRole('button', { name: '定位到 如何安排发布？' })).toBeVisible();
+  await expect(topic.getByRole('button', { name: '定位到 风险说明' })).toHaveCount(0);
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ messageRole: 'assistant' }));
+  await expect(topic).toContainText('3 条消息 · 第 1–4 条');
+  await expect(topic.getByRole('button', { name: '定位到 如何安排发布？' })).toHaveCount(0);
+  await expect(topic.getByRole('button', { name: '定位到 风险说明' })).toContainText('AI · 第 4 条');
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ messageRole: 'all' }));
+  await view(page, '收藏');
+  await expect(button(page, '定位到 如何安排发布？')).toBeVisible();
+  await expect(button(page, '定位到 实施步骤')).toBeVisible();
+  await view(page, '目录');
+  await expect(page.getByLabel('筛选角色')).toHaveValue('user');
+  expect(await page.evaluate(() => window.turnMapPanelTest.writes.length)).toBe(0);
+});
+
+test('honors explicit and automatic color schemes and moves the launcher and drawer on both screen edges', async ({ page }) => {
+  const layer = page.locator('.tm-panel-layer');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await expect(layer).toHaveCSS('color', 'rgb(224, 230, 238)');
+  await page.evaluate(() => document.documentElement.classList.add('light'));
+  await expect(layer).toHaveCSS('color-scheme', 'light');
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ theme: 'dark' }));
+  await expect(layer).toHaveCSS('color-scheme', 'dark');
+  await page.evaluate(() => {
+    document.documentElement.className = 'dark';
+    window.turnMapPanelTest.setPreferences({ theme: 'light' });
+  });
+  await expect(layer).toHaveCSS('color-scheme', 'light');
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ theme: 'auto' }));
+  await expect(layer).toHaveCSS('color-scheme', 'dark');
+
+  const launcher = button(page, '打开对话导航');
+  const dialog = page.getByRole('dialog');
+  for (const [width, height] of [[320, 568], [568, 320], [1280, 720]] as const) {
+    await page.setViewportSize({ width, height });
+    const chat = await button(page, '主聊天').boundingBox();
+    await page.evaluate(() => window.turnMapPanelTest.setPreferences({ side: 'left' }));
+    expect((await launcher.boundingBox())!.x).toBe(height <= 400 ? 42 : 12);
+    await open(page);
+    const left = (await dialog.boundingBox())!;
+    expect(left.x).toBe(width <= 480 ? 6 : 12);
+    expect(left.y + left.height).toBeLessThanOrEqual(height);
+    await page.evaluate(() => window.turnMapPanelTest.setPreferences({ side: 'right' }));
+    const right = (await dialog.boundingBox())!;
+    expect(width - right.x - right.width).toBe(left.x);
+    expect(right.width).toBe(left.width);
+    expect(await button(page, '主聊天').boundingBox()).toEqual(chat);
+    await button(page, '关闭对话导航').click();
+    const closed = (await launcher.boundingBox())!;
+    expect(width - closed.x - closed.width).toBe(height <= 400 ? 42 : 12);
+  }
+});
+
 test('expands nested headings, locates duplicate labels by stable ID and follows the real reading feed', async ({ page }) => {
   await open(page);
   await view(page, '目录');
@@ -274,6 +401,9 @@ test('keeps v1 message actions functional and cleans subscriptions without remov
     other.id = 'rail-sibling'; window.turnMapPanelTest.root.append(other);
   });
   await open(page);
+  await expect(button(page, '插件设置')).toHaveCount(0);
+  await page.getByRole('searchbox', { name: '搜索对话' }).fill('发布');
+  await expect(button(page, '导出搜索结果')).toHaveCount(0);
   await expandAnswer(page);
   await expect(button(page, '定位到 实施步骤')).toBeDisabled();
   await expect(button(page, '收藏 实施步骤')).toHaveCount(0);
