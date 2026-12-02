@@ -43,6 +43,7 @@ export function createBatchControls(doc: Document, data: FeatureDataService, pic
   let active = false;
   let shown = pageSize;
   let previousFilter = '';
+  let accountVersion = picker.accountVersion;
   let failures: readonly BatchFailure[] = [];
   let running: AbortController | undefined;
   const selected = new Set<string>();
@@ -62,19 +63,22 @@ export function createBatchControls(doc: Document, data: FeatureDataService, pic
     }
   }
 
-  function render() {
+  function render(verifiedId?: string) {
     if (!active) return;
+    if (verifiedId) selected.add(verifiedId);
     if (previousFilter !== picker.filter) { shown = pageSize; previousFilter = picker.filter; }
     // Filtered-out choices stay selected. A completed catalog refresh can actually remove a choice.
     let removed = 0;
-    if (!picker.loading && !running) {
+    if ((!picker.loading || accountVersion !== picker.accountVersion) && !running) {
       for (const id of selected) if (!picker.choices.has(id)) { selected.delete(id); removed++; }
     }
+    accountVersion = picker.accountVersion;
     if (removed) report(selectionStatus, '最新目录中缺少 ' + removed + ' 个已选对话，已移出选择。');
     priorField.hidden = !Array.from(picker.choices.values()).some(row => row.hasAccount && row.hasArchive);
     scope.textContent = !data.history ? '完整对话来源不可用。' :
       picker.loading ? '目录仍在读取。可以先勾选对话，读取完成后可全选。' :
-      (picker.incomplete ? '部分目录读取失败。' : '') + '全选涵盖已列出的全部 ' + picker.choices.size + ' 个对话，包括搜索隐藏的对话。';
+      (picker.incomplete ? '部分目录读取失败。全选仅涵盖本次找到的 ' : '全选涵盖已列出的全部 ') +
+        picker.choices.size + ' 个对话，包括搜索隐藏的对话。';
     const fragment = doc.createDocumentFragment();
     for (const row of picker.matches.slice(0, shown)) {
       const label = element(doc, 'label', 'batch-choice');
@@ -156,7 +160,9 @@ export function createBatchControls(doc: Document, data: FeatureDataService, pic
     report(status, '正在准备 ' + targets.length + ' 个完整对话…');
     buttons();
     try {
-      const result = await buildHistoryZip(data, targets, format.value as ExportFormat, controller.signal, item => {
+      const history = data.history!;
+      const result = await buildHistoryZip({ getIndex: (id, s) => data.getIndex(id, s),
+        history: { list: s => history.list(s), read: picker.readHistory } }, targets, format.value as ExportFormat, controller.signal, item => {
         if (controller.signal.aborted) return;
         progress.max = item.total; progress.value = item.completed;
         report(status, '已完成 ' + item.completed + ' / ' + item.total + '，成功 ' + item.succeeded + '，失败 ' + item.failed +

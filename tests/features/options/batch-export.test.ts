@@ -106,6 +106,32 @@ it('uses only listed choices after a catalog error and explains each failed conv
   ctrl.abort();
 });
 
+it('includes partial catalog rows in select-all and reuses verified links for batch export', async () => {
+  const { service } = await setup();
+  const ctrl = new AbortController();
+  const read = vi.fn<ConversationHistorySource['read']>(async id => ok({
+    metadata: chat(id), source: 'account', omittedParts: 0, messages: [],
+  }));
+  const history: ConversationHistorySource = { list: vi.fn(), read,
+    listCatalog: async () => ok({ conversations: [chat('found')], warnings: ['项目分页中断'] }) };
+  mountExport(document.body, { ...service, history }, {}, ctrl.signal);
+  select('导出方式', 'batch');
+  await vi.waitFor(() => expect(document.body.textContent).toContain('全选仅涵盖本次找到的 1 个对话'));
+  const input = document.querySelector<HTMLInputElement>('[aria-label="ChatGPT 对话链接"]')!;
+  input.value = '/c/by-link'; input.dispatchEvent(new Event('input')); button('验证并选择对话').click();
+  await vi.waitFor(() => expect(checkbox('by-link').checked).toBe(true));
+  button('全选全部对话').click();
+  expect(document.body.textContent).toContain('已选 2 个对话');
+  build.mockImplementation(async (data, targets, _format, signal) => {
+    for (const target of targets) expect((await data.history!.read(target.conversationId, signal, target.source)).ok).toBe(true);
+    return finished(targets.length);
+  });
+  button('下载 ZIP').click();
+  await vi.waitFor(() => expect(names).toHaveLength(1));
+  expect(read.mock.calls.map(([id]) => id)).toEqual(['by-link', 'found']);
+  ctrl.abort();
+});
+
 it('waits for every chosen archive file before enabling select-all, while leaving the existing choices available', async () => {
   const { service } = await setup();
   const ctrl = new AbortController();

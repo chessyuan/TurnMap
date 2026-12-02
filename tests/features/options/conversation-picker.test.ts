@@ -19,6 +19,39 @@ function input(control: HTMLInputElement, value: string) {
 }
 afterEach(() => document.body.replaceChildren());
 
+it('keeps conversations from completed pages selectable when another source failed in this catalog run', async () => {
+  const history = { list: vi.fn(async () => offline), read: vi.fn(),
+    listCatalog: vi.fn(async () => ok({ conversations: [chat('from-page-one', '普通目录第一页')],
+      warnings: ['归档列表暂时不可用。'] })) };
+  const { root, select, ctrl } = mount({ history, listConversations: async () => ok([]) }, 'from-page-one');
+  await vi.waitFor(() => expect(select.value).toBe('from-page-one'));
+  expect(root.textContent).toContain('归档列表暂时不可用。');
+  expect(root.textContent).toContain('账号已找到 1 个对话');
+  expect(history.list).not.toHaveBeenCalled();
+  ctrl.abort();
+});
+
+it('drops prior account rows at the start of a refresh and only displays warnings from the new workspace', async () => {
+  let finish!: (rows: { ok: true; value: { conversations: ConversationMetadata[]; warnings: string[] } }) => void;
+  const history: ConversationHistorySource = {
+    list: vi.fn(), read: vi.fn(), listFiles: () => [chat('file', '文件对话')],
+    listCatalog: vi.fn<NonNullable<ConversationHistorySource['listCatalog']>>()
+      .mockResolvedValueOnce(ok({ conversations: [chat('old', '甲工作区')], warnings: ['甲归档暂缺'] }))
+      .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })),
+  };
+  const { root, select, ctrl } = mount({ history, listConversations: async () => ok([chat('local', '已收录')]) });
+  await vi.waitFor(() => expect(root.textContent).toContain('甲归档暂缺'));
+  select.value = 'old'; select.dispatchEvent(new Event('change'));
+  root.querySelector('button')!.click();
+  expect([...select.options].map(o => o.value)).toEqual(['', 'local', 'file']);
+  expect(root.textContent).not.toContain('甲归档暂缺');
+  finish({ ok: true, value: { conversations: [chat('new', '乙工作区')], warnings: ['乙的项目尚未读完'] } });
+  await vi.waitFor(() => expect(root.textContent).toContain('乙的项目尚未读完'));
+  expect(select.value).toBe('');
+  expect([...select.options].map(o => o.value)).toEqual(['', 'local', 'new', 'file']);
+  ctrl.abort();
+});
+
 it('offers local choices while account pagination is pending, merges by ID and finds titles and IDs', async () => {
   let complete!: (result: Catalog) => void;
   const history = { list: vi.fn<ConversationHistorySource['list']>(() => new Promise(resolve => { complete = resolve; })),
