@@ -93,6 +93,17 @@ it('distinguishes a tool-round preamble with a later answer from a missing or un
   ]) expect(parseHistoryTranscript(missing, 'archive')).toMatchObject(malformed);
 });
 
+it('rejects a detached root, an empty interior node or a contradictory child edge on the selected path', () => {
+  const raw = tree(q, a);
+  for (const patch of [
+    { a: { ...raw.mapping.a, parent: null } },
+    { q: { ...raw.mapping.q, message: null } },
+    { q: { ...raw.mapping.q, children: ['alternative'] } },
+  ]) {
+    expect(parseHistoryTranscript({ ...raw, mapping: { ...raw.mapping, ...patch } }, 'archive')).toMatchObject(malformed);
+  }
+});
+
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status });
 const session = () => json({ accessToken: 'fixture-session', account: { id: 'fixture-workspace' } });
 const projectPath = '/backend-api/gizmos/snorlax/sidebar';

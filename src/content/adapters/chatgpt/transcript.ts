@@ -62,7 +62,6 @@ function bodyText(content: Record<string, unknown>, attachments: unknown) {
       const label = mediaLabels.get(String(part.content_type));
       if (!label) return incomplete();
       const fileId = textId(part.asset_pointer) ? part.asset_pointer.replace(/^(?:file-service|sediment):\/\//u, '') : null;
-      if (fileId && assets.has(fileId)) continue;
       if (fileId) assets.add(fileId);
       asset(label, part.name ?? (fileId ? files.get(fileId) : null));
     }
@@ -133,16 +132,23 @@ export function parseHistoryTranscript(raw: unknown, source: HistoryTranscript['
   try {
     if (!object(raw) || !object(raw.mapping) || !textId(raw.current_node)) return incomplete();
     const meta = metadata(raw, expectedId);
+    const roots = Object.values(raw.mapping).filter(node => object(node) &&
+      (node.parent === null || (node.message === null && node.parent === undefined)));
+    if (roots.length !== 1) return incomplete();
     const records: unknown[] = [];
     const visited = new Set<string>();
+    let child: string | undefined;
     let key: unknown = raw.current_node;
     while (key !== null) {
       if (!textId(key) || /^paginated-root(?:$|[:_-])/iu.test(key) || visited.has(key) || !Object.hasOwn(raw.mapping, key)) return incomplete();
       visited.add(key);
       const node: unknown = raw.mapping[key];
       if (!object(node) || !Object.hasOwn(node, 'message') || (node.id !== undefined && node.id !== key)) return incomplete();
+      if (node.children !== undefined && (!Array.isArray(node.children) || (child && !node.children.includes(child)))) return incomplete();
+      if (node.message === null && node.parent != null) return incomplete();
       if (node.message !== null) records.push(node.message);
       // Early exports can omit parent only on their message-less root sentinel.
+      child = key;
       key = node.message === null && node.parent === undefined ? null : node.parent;
     }
     return { ok: true, value: projectBranch(meta, records.reverse(), source) };
