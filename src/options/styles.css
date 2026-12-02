@@ -56,6 +56,16 @@ h3 { font-size: 16px; }
 .source-tools summary { width: fit-content; cursor: pointer; font-size: 14px; color: var(--accent); }
 .source-tools .field { padding-bottom: 0; }
 .source-tools input[type=file] { width: 100%; font-size: 13px; }
+.batch-list { padding-block: 16px; border-bottom: 1px solid var(--rule); }
+.batch-list .actions .notice { margin-block: 0; }
+.batch-rows { max-height: min(44vh, 360px); overflow: auto; }
+.batch-choice { display: flex; align-items: start; gap: 9px; padding: 7px 6px; cursor: pointer; overflow-wrap: anywhere; }
+.batch-choice:hover, .batch-choice:focus-within { background: var(--subtle); border-radius: 6px; }
+.batch-choice input { margin-top: 4px; accent-color: var(--accent); }
+.batch-list > button:last-child { margin-top: 8px; }
+.batch-output progress { width: 100%; margin-top: 12px; accent-color: var(--accent); }
+.batch-failures summary { cursor: pointer; color: var(--danger); }
+.batch-failures ul { padding-inline-start: 20px; overflow-wrap: anywhere; }
 .field-text { min-width: 0; display: grid; gap: 3px; }
 .field-label { font-size: 14px; font-weight: 550; }
 .field-text small, .help, .empty { font-size: 13px; color: var(--muted); }

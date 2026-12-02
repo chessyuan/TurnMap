@@ -92,6 +92,7 @@ export function mountSettings(root: HTMLElement, data: Pick<FeatureDataService, 
     const validation = normalizeSettings(current, patch);
     if (!validation.ok) { report(status, problem(validation.error), true); paint(); return; }
     busy = true;
+    report(status, '正在保存设置…');
     const atStart = observed;
     // Keep the user's selection visible while the write is in flight.
     for (const input of [...inputs.values(), ...shortcutInputs.values(), submit]) input.disabled = true;

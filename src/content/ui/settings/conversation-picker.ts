@@ -6,6 +6,14 @@ type Origin = 'local' | 'account' | 'archive';
 type Entry = Partial<Record<Origin, ConversationMetadata>>;
 const labels = { local: '本地', account: '账号', archive: '文件' } satisfies Record<Origin, string>;
 
+function choice(id: string, entry: Entry) {
+  const records = [entry.account, entry.local, entry.archive];
+  const title = records.find(row => row?.title)?.title ?? null;
+  const sources = (Object.keys(labels) as Origin[]).filter(key => entry[key]).map(key => labels[key]).join('、');
+  return { id, title, sources, hasArchive: !!entry.archive, hasAccount: !!entry.account,
+    searchText: [id, ...records.map(row => row?.title ?? '')].join('\n').toLocaleLowerCase() };
+}
+
 /** Merges read-only catalogs by the stable conversation ID. Files belong to the page's history source. */
 export function createConversationPicker(doc: Document, data: Catalogs, label: string, initialId: string | undefined,
   signal: AbortSignal, onSelection: () => void) {
@@ -14,6 +22,7 @@ export function createConversationPicker(doc: Document, data: Catalogs, label: s
   search.type = 'search';
   search.placeholder = '标题或会话 ID';
   const select = element(doc, 'select');
+  const selectField = field(doc, label, select);
   const counts = notice(doc);
   const accountStatus = notice(doc);
   const localStatus = notice(doc);
@@ -28,7 +37,7 @@ export function createConversationPicker(doc: Document, data: Catalogs, label: s
     '可同时选择导出包内的多个 conversations*.json 文件。文件仅在当前设置页读取。'), fileStatus);
   const catalogTools = element(doc, 'div', 'catalog-tools');
   catalogTools.append(counts, refresh);
-  root.append(field(doc, '搜索对话', search), field(doc, label, select), catalogTools, localStatus, accountStatus, sourceTools);
+  root.append(field(doc, '搜索对话', search), selectField, catalogTools, localStatus, accountStatus, sourceTools);
   sourceTools.hidden = !data.history?.loadFiles;
   refresh.hidden = !data.history;
 
@@ -36,12 +45,16 @@ export function createConversationPicker(doc: Document, data: Catalogs, label: s
   let account: readonly ConversationMetadata[] = [];
   let archive: readonly ConversationMetadata[] = [];
   const entries = new Map<string, Entry>();
+  let choices = new Map<string, ReturnType<typeof choice>>();
+  let matches: ReturnType<typeof choice>[] = [];
+  let batchMode = false;
   let requestedId = initialId ?? '';
   let localRun = 0;
   let localState: 'loading' | 'ready' | 'error' = 'loading';
   let accountState: 'loading' | 'ready' | 'error' = 'loading';
   let accountRequest: AbortController | undefined;
   let loadingFiles = false;
+  let fileFailed = false;
   let locked = false;
 
   function availability() {
@@ -52,25 +65,22 @@ export function createConversationPicker(doc: Document, data: Catalogs, label: s
 
   function render() {
     const needle = search.value.trim().toLocaleLowerCase();
-    const options = doc.createDocumentFragment();
-    options.append(option(doc, '', '请选择对话'));
-    let matches = 0;
-    for (const [id, entry] of entries) {
-      const records = [entry.account, entry.local, entry.archive];
-      if (needle && ![id, ...records.map(row => row?.title ?? '')].some(text => text.toLocaleLowerCase().includes(needle))) continue;
-      const title = records.find(row => row?.title)?.title;
-      const sources = (Object.keys(labels) as Origin[]).filter(key => entry[key]).map(key => labels[key]);
-      options.append(option(doc, id, (title ? title + ' · ' + id : id) + '（' + sources.join('、') + '）'));
-      matches++;
+    matches = [...choices.values()].filter(row => !needle || row.searchText.includes(needle));
+    if (!batchMode) {
+      const options = doc.createDocumentFragment();
+      options.append(option(doc, '', '请选择对话'));
+      for (const { id, title, sources } of matches) {
+        options.append(option(doc, id, (title ? title + ' · ' + id : id) + '（' + sources + '）'));
+      }
+      select.replaceChildren(options);
+      select.value = requestedId;
+      if (!select.value) select.selectedIndex = 0;
     }
-    select.replaceChildren(options);
-    select.value = requestedId;
-    if (!select.value) select.selectedIndex = 0;
     const localText = localState === 'ready' ? String(local.length) : localState === 'loading' ? '读取中' : '读取失败';
     const accountText = !data.history ? '未连接' : accountState === 'ready' ? String(account.length) :
       accountState === 'loading' ? '读取中' : '读取失败';
     const summary = '本地 ' + localText + ' · 账号 ' + accountText + ' · 文件 ' + archive.length;
-    counts.textContent = (needle ? '匹配 ' + matches + ' / ' : '共 ') + entries.size + ' 个对话　' + summary;
+    counts.textContent = (needle ? '匹配 ' + matches.length + ' / ' : '共 ') + entries.size + ' 个对话　' + summary;
     availability();
     onSelection();
   }
@@ -84,6 +94,7 @@ export function createConversationPicker(doc: Document, data: Catalogs, label: s
         entries.set(metadata.conversationId, entry);
       }
     }
+    choices = new Map(Array.from(entries, ([id, entry]) => [id, choice(id, entry)]));
     render();
   }
 
@@ -129,31 +140,34 @@ export function createConversationPicker(doc: Document, data: Catalogs, label: s
     if (!picked.length || locked || loadingFiles || signal.aborted || !data.history?.loadFiles) return;
     loadingFiles = true;
     availability();
+    onSelection();
     report(fileStatus, '正在读取所选文件…');
     try {
       const result = await data.history.loadFiles(picked, signal);
       if (signal.aborted) return;
+      fileFailed = !result.ok;
       report(fileStatus, result.ok ? '已读取 ' + result.value + ' 个对话。' : result.error.message, !result.ok);
       archive = data.history.listFiles?.() ?? [];
       rebuild();
     } catch {
-      if (!signal.aborted) report(fileStatus, '读取文件失败，请重新选择官方导出的 JSON。', true);
+      if (!signal.aborted) { fileFailed = true; report(fileStatus, '读取文件失败，请重新选择官方导出的 JSON。', true); }
     } finally {
       loadingFiles = false;
       files.value = '';
       availability();
+      if (!signal.aborted) onSelection();
     }
   });
 
   search.addEventListener('input', () => {
     if (locked) return;
-    requestedId = select.value;
+    if (!batchMode) requestedId = select.value;
     render();
     // Filtering a destructive target out requires selecting it again explicitly.
-    requestedId = select.value;
+    if (!batchMode) requestedId = select.value;
   });
   search.addEventListener('keydown', event => {
-    if (event.key === 'Enter') { event.preventDefault(); if (!select.disabled) select.focus(); }
+    if (event.key === 'Enter') { event.preventDefault(); if (!batchMode && !select.disabled) select.focus(); }
   });
   select.addEventListener('change', () => { if (!locked) { requestedId = select.value; onSelection(); } });
   refresh.onclick = () => { if (!locked) void refreshAccount(); };
@@ -161,6 +175,18 @@ export function createConversationPicker(doc: Document, data: Catalogs, label: s
   return {
     root, select, get selected() { return entries.get(select.value); },
     get localState() { return localState; },
+    get choices() { return choices as ReadonlyMap<string, ReturnType<typeof choice>>; },
+    get matches() { return matches as readonly ReturnType<typeof choice>[]; },
+    get filter() { return search.value; },
+    get loading() { return localState === 'loading' || (data.history !== undefined && accountState === 'loading') || loadingFiles; },
+    get incomplete() { return localState === 'error' || accountState === 'error' || fileFailed; },
+    setBatchMode(enabled: boolean) {
+      if (batchMode === enabled) return;
+      batchMode = enabled;
+      selectField.hidden = enabled;
+      if (enabled) select.replaceChildren();
+      render();
+    },
     setLocked(value: boolean) { locked = value; availability(); },
     refreshLocal,
     start() {
