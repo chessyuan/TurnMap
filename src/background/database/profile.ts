@@ -7,7 +7,8 @@ function sameSettings(left: TurnMapSettings, right: TurnMapSettings) {
 }
 
 async function settingsIn(tx: IDBTransaction) {
-  return (await get<TurnMapSettings>(tx, 'profileSettings', 'settings')) ?? DEFAULT_SETTINGS;
+  const saved = await get<Partial<TurnMapSettings>>(tx, 'profileSettings', 'settings');
+  return saved ? { ...DEFAULT_SETTINGS, ...saved } : DEFAULT_SETTINGS;
 }
 
 function stalePrompt(): never {
@@ -46,11 +47,9 @@ export function profile(io: Connection) {
         return next.value;
       }),
     resetSettings: (signal?: AbortSignal) => io.commit(['profileSettings'], signal, async (tx, changed) => {
-      const saved = await get<TurnMapSettings>(tx, 'profileSettings', 'settings');
-      if (saved) {
-        tx.objectStore('profileSettings').delete('settings');
-        if (!sameSettings(saved, DEFAULT_SETTINGS)) changed.add(null);
-      }
+      const current = await settingsIn(tx);
+      tx.objectStore('profileSettings').delete('settings');
+      if (!sameSettings(current, DEFAULT_SETTINGS)) changed.add(null);
       return DEFAULT_SETTINGS;
     }),
     saveProfileTemplate: (draft: PromptDraft, signal?: AbortSignal) =>

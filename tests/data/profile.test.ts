@@ -6,6 +6,37 @@ import { seedLegacyV3 } from './legacy-v3';
 
 const draft: PromptDraft = { id: 'notes', title: ' 写会议纪要 ', category: ' 工作 ', body: '  保留缩进\n列出待办。', expectedUpdatedAt: null };
 
+it('reads the 0.2.0 settings record and keeps its preferences when updating the search button', async () => {
+  const { db, factory, service } = await setup();
+  const legacy = { theme: 'dark', side: 'left', messageRole: 'assistant', railVisible: false, density: 'compact',
+    previewEnabled: false, previewLength: 'short', openSearchShortcut: 'Ctrl+K', openSettingsShortcut: 'Alt+O' };
+  const tx = db.transaction('profileSettings', 'readwrite');
+  tx.objectStore('profileSettings').put(legacy, 'settings');
+  await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); });
+  service.close();
+
+  const reader = (await setup(factory)).service;
+  const life = new AbortController(), updates = reader.watchSettings(life.signal);
+  try {
+    const initial = { ...legacy, searchButtonVisible: true };
+    expect(value(await reader.getSettings())).toEqual(initial);
+    expect((await updates.next()).value).toEqual({ ok: true, value: initial });
+    const hidden = { ...initial, searchButtonVisible: false };
+    expect(value(await reader.updateSettings({ searchButtonVisible: false }))).toEqual(hidden);
+    expect((await updates.next()).value).toEqual({ ok: true, value: hidden });
+    const visiblePreview = { ...hidden, previewEnabled: true };
+    expect(value(await reader.updateSettings({ previewEnabled: true }))).toEqual(visiblePreview);
+    expect((await updates.next()).value).toEqual({ ok: true, value: visiblePreview });
+    const reopened = (await setup(factory)).service;
+    expect(value(await reopened.getSettings())).toEqual(visiblePreview);
+    expect(value(await reopened.resetSettings())).toEqual(DEFAULT_SETTINGS);
+    expect((await updates.next()).value).toEqual({ ok: true, value: DEFAULT_SETTINGS });
+  } finally {
+    life.abort();
+    await updates.return(undefined);
+  }
+});
+
 it('merges settings patches across connections, emits committed changes and reset, and survives reopening', async () => {
   const a = await setup(), b = await setup(a.factory);
   const life = new AbortController();
