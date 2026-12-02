@@ -55,7 +55,7 @@ export function bookmarks(io: Connection) {
     if (!old && headingId !== undefined) {
       const message = requireFound(await get<StoredMessage>(tx, 'messages', messageKey));
       requireFound(message.headings?.find(heading => heading.id === headingId));
-    } else {
+    } else if (!old) {
       requireFound(await request(tx.objectStore('messages').getKey(messageKey)));
     }
     const note = requestedNote ?? old?.note ?? '';

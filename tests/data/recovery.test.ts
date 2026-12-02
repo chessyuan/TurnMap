@@ -1,6 +1,6 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { expect, it, vi } from 'vitest';
-import { openDatabase } from '../../src/background/database';
+import { DATA_VERSION, openDatabase } from '../../src/background/database';
 import { openDatabase as legacyOpen } from '../../src/data/database';
 import { buildDocument } from '../../src/shared/indexing/document';
 import { message, setup, snapshot, value } from './helpers';
@@ -57,6 +57,6 @@ it('reports a blocked schema upgrade and succeeds after the old connection is re
   expect(await openDatabase(factory)).toMatchObject({ error: { code: 'STORAGE_BLOCKED' } });
   old.close();
   const upgraded = value(await openDatabase(factory));
-  expect(upgraded.version).toBe(3);
+  expect(upgraded.version).toBe(DATA_VERSION);
   upgraded.close();
 });

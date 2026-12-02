@@ -22,6 +22,20 @@ test('migrates and resumes 1,000 real IndexedDB messages inside the extension wo
   console.info('Chromium IndexedDB QA:', JSON.stringify(report));
 });
 
+test('upgrades the v3 store in real Chromium, shares profile preferences and keeps user annotations through an index clear', async ({ page, context }) => {
+  const report = await runInWorker('runNativeFeatureChecks', page, context);
+  expect(report.before).toMatchObject({ revision: 9, messageCount: 1, bookmarks: [{ messageId: 'reply' }, { headingId: 'first' }] });
+  expect(report.published).toMatchObject({ ok: true, value: { theme: 'dark', side: 'left' } });
+  expect(report.reopenedSettings).toMatchObject({ theme: 'dark', side: 'left' });
+  expect(report.index).toMatchObject({ messageCount: 0, historyStartReached: false, items: [], bookmarks: report.before!.bookmarks, topics: report.before!.topics });
+  expect(report.prompts).toMatchObject([{ id: 'personal', category: '工作', body: '新的正文', createdAt: 3 }]);
+  expect(report.scopedPrompts).toMatchObject([{ id: 'personal', body: 'Scoped body' }]);
+  expect(report.usage).toMatchObject({ conversationCount: 1, messageCount: 0, bookmarkCount: 2, promptCount: 1 });
+  expect(report.usage.usageBytes).toEqual(expect.any(Number));
+  expect(report.usage.quotaBytes).toBeGreaterThan(0);
+  expect(report.after).toMatchObject({ messageCount: 0, bookmarkCount: 0, promptCount: 1 });
+});
+
 test('upgrades v2, edits independent heading targets and reopens committed topics in native IndexedDB', async ({ page, context }) => {
   const report = await runInWorker('runNativePanelChecks', page, context);
   expect(report.migrated).toMatchObject({ revision: 9, bookmarks: [{ messageId: 'reply', tags: ['v2'], note: 'v2 memo' }],
