@@ -26,6 +26,8 @@
 
 访问受限的项目及未能继续的分页会在 `warnings` 中注明。其余来源继续读取，站点限流或登录失效会停止余下的请求。可从当前聊天地址和侧栏中的同源会话链接补充已核实条目，并向调用方说明其覆盖范围。取消仍返回 `ABORTED`。原 `list` 调用方在目录不完整时收到错误。
 
+项目侧栏也可能包含自定义 GPT。只对项目 ID 前缀 `g-p-` 或已明确标为项目的条目请求项目对话目录。站点的项目标识 `gizmo_type=snorlax`、对应的项目 ID 和嵌套预览可在公开响应结构中交叉核对。[项目目录响应结构](https://github.com/brianjlacy/export-chatgpt/blob/main/_docs/PROJECTS_FILES_RESEARCH.md) · [项目和自定义 GPT 的 ID 区别](https://github.com/ericblue/memspan/blob/main/export-chatgpt-conversations/README.md)
+
 `parseHistoryTranscript` 也可独立解析本机官方导出。它从 `current_node` 沿父链到根，仅交付当前分支公开的用户和助手消息。已确认的可见进度提示随正文保留。图片、音频等附件记录占位及数量，正文仍在生成时保留流式状态。文件内容格式未知、分支断链和未得到正文的空回答均返回错误。网站返回分段会话时逐页读取并复核最新窗口。[分段会话读取实例](https://github.com/skullboneslayer-sys/GPT-Navigator/blob/ed0f265f73e0b36789226d08870c3192560143e7/extension/history.js) · [公开进度消息](https://developers.openai.com/cookbook/articles/openai-harmony#preambles)
 
 [可见文本](../../extraction/text.ts) 保留 H1–H6 层级、代码块内容及缩进，并以占位文本表示附件或图片。调用 [extractMarkdownHeadings](../../extraction/headings.ts) 可从投影文本得到标题、层级和 UTF-16 起始偏移。文本遍历在接触后代文本前剪除隐藏、系统、工具、推理、编辑草稿及界面控件。附件仅使用可见标签或可访问名称。

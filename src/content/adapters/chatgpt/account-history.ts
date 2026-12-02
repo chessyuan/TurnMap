@@ -94,12 +94,15 @@ async function accountCatalog(signal: AbortSignal, partial: boolean): Promise<Re
       const outer = item.gizmo;
       const project = object(outer) && object(outer.gizmo) ? outer.gizmo : outer;
       if (!object(project) || !chatId(project.id)) return incomplete();
+      const kind = project.gizmo_type ?? project.kind ?? item.kind;
+      if (kind === 'gpt' || (!project.id.startsWith('g-p-') && kind !== 'snorlax' && kind !== 'project')) return project.id;
       const name = object(project.display) ? project.display.name : project.name;
       projects.set(project.id, textId(name) ? name.trim() : project.id);
       // The sidebar may contain a preview even when access to that project's
       // complete listing subsequently fails. Each preview ID is independently usable.
-      if (object(item.conversations) && Array.isArray(item.conversations.items)) {
-        for (const entry of item.conversations.items) {
+      for (const preview of [item.conversations, object(outer) ? outer.conversations : null]) {
+        if (!object(preview) || !Array.isArray(preview.items)) continue;
+        for (const entry of preview.items) {
           if (object(entry) && chatId(entry.conversation_id ?? entry.id)) collectChat(entry);
         }
       }
