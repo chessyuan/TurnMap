@@ -9,7 +9,7 @@
 | C 刻度与预览 | `src/content/ui/rail/**`、`src/content/ui/preview/**` | `tests/ui-rail/**` | 刻度轨道、当前阅读标记、悬停预览和键盘定位 |
 | D 目录与面板 | `src/content/ui/toc/**`、`src/content/ui/panel/**`、`src/content/ui/bookmarks/**` | `tests/ui-panel/**` | 目录、搜索、收藏、主题抽屉及响应式交互 |
 | 设置与工具 | `src/content/ui/settings/**`、`src/content/ui/export/**`、`src/content/ui/prompts/**`、`src/options/**` | `tests/features/**` | 插件设置、导出、MyPrompts、数据管理 |
-| 主控 架构与集成 | `src/shared` 根目录中的契约、`src/entrypoints/**`、`scripts/**`、`docs/**`、所有根文件及 M0 基线入口 | `tests/support/**`、原有基线用例及跨模块验收套件 | 发布契约、更改公共配置、接线、验证、合并 |
+| 主控 架构与集成 | `src/shared` 根目录中的契约、`src/entrypoints/**`、`icons/**`、`scripts/**`、`docs/**`、所有根文件及 M0 基线入口 | `tests/support/**`、原有基线用例及跨模块验收套件 | 发布契约、更改公共配置、接线、验证、合并 |
 
 根文件包括 AGENTS.md、README、manifest、package.json、锁文件、TypeScript、Vitest、Playwright 及 Git 配置。其余未列名的新公共位置由主控分配。B 可以修改数据库实现，影响持久键、数据迁移或公共语义的变更先与主控评审。
 
