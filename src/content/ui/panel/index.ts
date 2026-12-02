@@ -25,6 +25,8 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
   const foldedMatches = new Set<string>();
   const roles: Record<'search' | 'toc', MessageRole | undefined> = { search: undefined, toc: undefined };
   let globalRole = DEFAULT_SETTINGS.messageRole;
+  let searchButtonVisible = DEFAULT_SETTINGS.searchButtonVisible;
+  let focusBeforeOpen: HTMLElement | null = null;
   let tab: Tab = 'search';
   let index: ConversationIndex | null = null;
   let received = false;
@@ -296,9 +298,13 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
     jump?.abort();
     search.stop();
     ui.panel.hidden = true;
-    ui.launcher.hidden = false;
+    ui.launcher.hidden = !searchButtonVisible;
     ui.launcher.setAttribute('aria-expanded', 'false');
-    if (focus) ui.launcher.focus({ preventScroll: true });
+    if (focus && !ui.launcher.hidden) ui.launcher.focus({ preventScroll: true });
+    else if (focus && focusBeforeOpen?.isConnected && focusBeforeOpen.checkVisibility({ visibilityProperty: true })) {
+      focusBeforeOpen.focus({ preventScroll: true });
+    }
+    focusBeforeOpen = null;
   }
 
   function open(next: Tab) {
@@ -306,6 +312,8 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
     // Select while hidden so an empty or hidden scroll box cannot overwrite its saved position.
     if (ui.panel.hidden || tab !== next) select(next);
     if (ui.panel.hidden) {
+      const active = root.activeElement ?? doc.activeElement;
+      focusBeforeOpen = active instanceof HTMLElement && active !== ui.launcher ? active : null;
       ui.panel.hidden = false;
       ui.launcher.hidden = true;
       ui.launcher.setAttribute('aria-expanded', 'true');
@@ -409,6 +417,8 @@ export const mountPanel: MountPanel = (root, conversationId, services, parentSig
     if (signal.aborted) return;
     ui.layer.dataset.theme = settings.theme;
     ui.layer.dataset.side = settings.side;
+    searchButtonVisible = settings.searchButtonVisible ?? DEFAULT_SETTINGS.searchButtonVisible;
+    ui.launcher.hidden = !searchButtonVisible || !ui.panel.hidden;
     if (globalRole === settings.messageRole) return;
     remember();
     globalRole = settings.messageRole;
