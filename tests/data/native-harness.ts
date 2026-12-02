@@ -13,6 +13,41 @@ async function deleteFixture(name: string) {
   await new Promise<void>((resolve, reject) => { remove.onsuccess = () => resolve(); remove.onerror = () => reject(remove.error); });
 }
 
+export async function runNativeBranchChecks() {
+  const name = 'turnmap-branch-qa-' + crypto.randomUUID();
+  const open = async () => createDataService(unwrap(await openDatabase({ open: (_, version) => indexedDB.open(name, version) })));
+  const id = 'branch', life = new AbortController();
+  const sample = (ids: string[], observedAt: number, branchSwitch?: ConversationSnapshot['branchSwitch']): ConversationSnapshot => ({
+    metadata: { conversationId: id, title: 'Edit', url: 'https://chatgpt.com/c/branch' }, observedAt,
+    messages: ids.map(messageId => ({ conversationId: id, messageId, text: messageId, state: 'final', role: 'user' })),
+    placement: { kind: 'overlap' }, historyStartReached: true, ...(branchSwitch && { branchSwitch }),
+  });
+  let writer = await open();
+  const reader = await open(), changes = reader.watchIndex(id, life.signal);
+  try {
+    unwrap(await writer.ingestAndIndex(sample(['first', 'original', 'original-tail'], 1)));
+    unwrap(await writer.putBookmark({ conversationId: id, messageId: 'original-tail' }, 'Keep this'));
+    await changes.next();
+    const pending = changes.next();
+    unwrap(await writer.applySnapshot(sample(['edited'], 2, { previousMessageId: 'original', nextMessageId: 'edited' })));
+    const notification = (await pending).value;
+    unwrap(await writer.resumeIndex(id));
+    const whileAway = unwrap(await reader.search({ conversationId: id, text: 'original', limit: 5 }));
+    writer.close();
+    writer = await open();
+    unwrap(await writer.applySnapshot(sample(['original'], 3, { previousMessageId: 'edited', nextMessageId: 'original' })));
+    return { notification, whileAway, restored: unwrap(await reader.getIndex(id)),
+      search: unwrap(await reader.search({ conversationId: id, text: 'original', limit: 5 })),
+      coverage: unwrap(await reader.getCoverage(id)) };
+  } finally {
+    life.abort();
+    await changes.return(undefined);
+    writer.close();
+    reader.close();
+    await deleteFixture(name);
+  }
+}
+
 export async function runNativeFeatureChecks() {
   const name = 'turnmap-feature-qa-' + crypto.randomUUID();
   const open = async () => createDataService(unwrap(await openDatabase({ open: (_, version) => indexedDB.open(name, version) })));

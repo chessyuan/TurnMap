@@ -2,7 +2,7 @@ import type { MessageRef, TopicGroup } from '../../shared';
 import { buildDocument, markdownFields, type SearchDocument } from '../../shared/indexing/document';
 import type { Span } from '../../shared/indexing/text';
 import { Connection, conversation, outcome, touch } from './connection';
-import { coverage, type Counts, type Coverage, type StoredMessage } from './records';
+import { coverage, isActive, type CachedMessage, type Counts, type Coverage, type StoredMessage } from './records';
 import { get, request, requireFound, requireInput, scoped, validId } from './transaction';
 
 export function maintenance(io: Connection, analyze: typeof buildDocument) {
@@ -62,7 +62,7 @@ export function maintenance(io: Connection, analyze: typeof buildDocument) {
     io.write(id, signal, async (tx) => {
       requireInput(Array.isArray(ids) && ids.every(validId) && Number.isSafeInteger(asOf) && asOf >= 0, 'Invalid deletion evidence.');
       const row = await conversation(tx, id);
-      if (row.clearedAt !== undefined && asOf <= row.clearedAt) return outcome(0);
+      if ((row.clearedAt !== undefined && asOf <= row.clearedAt) || (row.branch && asOf <= row.branch.switchedAt)) return outcome(0);
       const counts = requireFound(await get<Counts>(tx, 'indexMetadata', id));
       const input = new Set(ids);
       const prior = row.authoritative;
@@ -78,14 +78,14 @@ export function maintenance(io: Connection, analyze: typeof buildDocument) {
       await Promise.all(candidates.map(async (messageId) => {
         if (protectedIds?.has(messageId)) return;
         const key = [id, messageId];
-        const [old, seen, tomb] = await Promise.all([get<StoredMessage>(tx, 'messages', key),
+        const [old, seen, tomb] = await Promise.all([get<CachedMessage>(tx, 'messages', key),
           get<{ observedAt: number }>(tx, 'observations', key), get<{ deletedAt: number }>(tx, 'tombstones', key)]);
         if (Math.max(old?.observedAt ?? -1, seen?.observedAt ?? -1) > asOf || (tomb && tomb.deletedAt >= asOf)) return;
         tx.objectStore('tombstones').put({ conversationId: id, messageId, deletedAt: asOf });
         if (!old) return;
         for (const store of ['messages', 'searchDocuments', 'observations', 'bookmarks']) tx.objectStore(store).delete(key);
         tx.objectStore('headingBookmarks').delete(scoped(id, messageId));
-        counts[old.indexState]--;
+        if (isActive(old)) counts[old.indexState]--;
         removed.add(messageId);
       }));
       if (removed.size) {
@@ -95,6 +95,7 @@ export function maintenance(io: Connection, analyze: typeof buildDocument) {
           if (messageIds.length !== group.messageIds.length) tx.objectStore('topicGroups').put({ ...group, messageIds });
         }
         row.messageIds = row.messageIds.filter((key) => !removed.has(key));
+        for (const suffix of row.branch?.inactive ?? []) suffix.ids = suffix.ids.filter(key => !removed.has(key));
         tx.objectStore('indexMetadata').put(counts);
         touch(tx, row);
       } else if (authoritative) tx.objectStore('conversations').put(row);
@@ -107,7 +108,8 @@ export function maintenance(io: Connection, analyze: typeof buildDocument) {
       io.write(target.conversationId, signal, async (tx) => {
         requireInput(validId(target.messageId), 'Invalid message ID.');
         const row = await conversation(tx, target.conversationId), key = [target.conversationId, target.messageId];
-        const message = requireFound(await get<StoredMessage>(tx, 'messages', key));
+        const stored = await get<CachedMessage>(tx, 'messages', key);
+        const message = requireFound(isActive(stored) ? stored : undefined);
         requireInput(message.text === expectedText, 'Field offsets refer to a different text.');
         const boundary = (n: number) => n === 0 || n === expectedText.length ||
           !(expectedText.charCodeAt(n) >= 0xdc00 && expectedText.charCodeAt(n) <= 0xdfff &&
@@ -152,8 +154,8 @@ export function maintenance(io: Connection, analyze: typeof buildDocument) {
     getMessageIndexState(target: MessageRef, signal?: AbortSignal) {
       return io.read(['messages'], signal, async (tx) => {
         requireInput(validId(target.conversationId) && validId(target.messageId), 'Invalid message ID.');
-        const row = await get<StoredMessage>(tx, 'messages', [target.conversationId, target.messageId]);
-        return row?.indexState === 'pending' ? 'loaded' as const : row?.indexState ?? null;
+        const row = await get<CachedMessage>(tx, 'messages', [target.conversationId, target.messageId]);
+        return isActive(row) ? (row.indexState === 'pending' ? 'loaded' as const : row.indexState) : null;
       });
     },
     deleteMessages: (id: string, ids: readonly string[], asOf: number, signal?: AbortSignal) => remove(id, ids, asOf, false, signal),

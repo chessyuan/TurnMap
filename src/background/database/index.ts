@@ -7,7 +7,7 @@ import { library, readTopics } from './library';
 import { maintenance } from './maintenance';
 import { dataManagement } from './management';
 import { profile } from './profile';
-import { publicMessage, summary, type ConversationRow, type StoredMessage } from './records';
+import { activeOrder, isActive, publicMessage, summary, type CachedMessage, type ConversationRow, type StoredMessage } from './records';
 import { searches } from './search';
 import { openDatabase } from './schema';
 import { ingest } from './snapshots';
@@ -23,8 +23,9 @@ export function createDataService(db: IDBDatabase, analyze = buildDocument) {
       requireInput(validId(id), 'Invalid conversation ID.');
       const row = await get<ConversationRow>(tx, 'conversations', id);
       if (!row) return null;
+      const active = activeOrder(row);
       const [marks, topics] = await Promise.all([
-        readBookmarks(tx, id), readTopics(tx, id, row.topicOrder),
+        readBookmarks(tx, id, active), readTopics(tx, id, row.topicOrder, active),
       ]);
       const wholeMessageMarks = new Map(marks.filter(mark => mark.headingId === undefined).map(mark => [mark.messageId, mark]));
       const items = await Promise.all(row.messageIds.map(async messageId => {
@@ -70,8 +71,8 @@ export function createDataService(db: IDBDatabase, analyze = buildDocument) {
     getIndex, watchIndex,
     getMessage: (target: MessageRef, signal?: AbortSignal) => io.read(['messages'], signal, async (tx) => {
       requireInput(validId(target.conversationId) && validId(target.messageId), 'Invalid message ID.');
-      const msg = await get<StoredMessage>(tx, 'messages', [target.conversationId, target.messageId]);
-      return msg ? publicMessage(msg) : null;
+      const msg = await get<CachedMessage>(tx, 'messages', [target.conversationId, target.messageId]);
+      return isActive(msg) ? publicMessage(msg) : null;
     }),
     readMessages: (query: MessagePageRequest, signal?: AbortSignal) => io.read(['conversations', 'messages'], signal, async (tx) => {
       requireInput(Number.isInteger(query.limit) && query.limit >= 1 && query.limit <= 100, 'Invalid page size.');

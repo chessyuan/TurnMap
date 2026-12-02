@@ -26,9 +26,15 @@ export function searches(io: Connection) {
       const identity = JSON.stringify(['search', id, literal, terms, role ?? null, field, fuzzy, sort]);
       const from = pageOffset(query.cursor, identity, row);
       const docs = tx.objectStore('searchDocuments');
-      const eligible = role ? await request(docs.index('byRole').count([id, role])) : counts.indexed;
-      const keys = await candidates(docs.index('byTerm'), id, field[0]!, terms, fuzzy);
       const order = new Map(row.messageIds.map((key, i) => [key, i + 1]));
+      const byRole = docs.index('byRole');
+      let eligible = counts.indexed;
+      if (role) {
+        eligible = row.branch ? (await request(byRole.getAllKeys([id, role])))
+          .filter(key => Array.isArray(key) && order.has(key[1] as string)).length : await request(byRole.count([id, role]));
+      }
+      const matches = await candidates(docs.index('byTerm'), id, field[0]!, terms, fuzzy);
+      const keys = row.branch ? matches.filter(key => order.has(key)) : matches;
       if (sort !== 'relevance') keys.sort((a, b) => (order.get(a)! - order.get(b)!) * (sort === 'oldest' ? 1 : -1));
       const hits: NumberedHit[] = [];
       for (let at = 0; at < keys.length; at += 64) {

@@ -4,6 +4,11 @@ import type { SearchDocument } from '../../shared/indexing/document';
 export type WorkState = 'pending' | 'indexed' | 'failed';
 export type StoredMessage = ConversationMessage & { observedAt: number; indexState: WorkState;
   sourceFields?: SearchDocument['fields']; indexFields?: SearchDocument['fields'] };
+export type CachedMessage = StoredMessage | (Omit<StoredMessage, 'indexState'> & { indexState: 'inactive'; savedState: WorkState });
+
+export function isActive(message: CachedMessage | undefined): message is StoredMessage {
+  return message !== undefined && message.indexState !== 'inactive';
+}
 export type TaggedBookmark = Bookmark & { readonly tags: readonly string[] };
 export const allIndexesClearedAt = 'allIndexesClearedAt';
 
@@ -22,6 +27,26 @@ export interface ConversationRow extends ConversationMetadata {
   titleKeys: string[][];
   authoritative?: { at: number; ids: string[] };
   clearedAt?: number;
+  branch?: {
+    switchedAt: number;
+    from: string;
+    to: string;
+    inactive: { root: string; ids: string[] }[];
+  };
+}
+
+export function inactiveIds(row: ConversationRow | undefined) {
+  const result = new Set<string>();
+  for (const suffix of row?.branch?.inactive ?? []) {
+    result.add(suffix.root);
+    for (const id of suffix.ids) result.add(id);
+  }
+  return result;
+}
+
+/** Without positive branch evidence the original projection also includes bookmarks retained after an index clear. */
+export function activeOrder(row: ConversationRow | undefined) {
+  return row?.branch ? new Map(row.messageIds.map((id, index) => [id, index])) : undefined;
 }
 
 export interface Counts {

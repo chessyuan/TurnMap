@@ -1,6 +1,6 @@
 import type { Bookmark, BookmarkUpdate, MessageRef } from '../../shared';
 import { Connection, conversation, outcome, touch } from './connection';
-import { sameOrder, type StoredMessage, type TaggedBookmark } from './records';
+import { activeOrder, sameOrder, type ConversationRow, type StoredMessage, type TaggedBookmark } from './records';
 import { get, request, requireFound, requireInput, scoped, validId } from './transaction';
 
 export const bookmarkStores = ['bookmarks', 'headingBookmarks'];
@@ -19,12 +19,13 @@ function bookmarkView(mark: Bookmark, headingId?: string): TaggedBookmark {
   return { conversationId, messageId, ...(headingId === undefined ? {} : { headingId }), note, tags, createdAt, updatedAt };
 }
 
-export async function readBookmarks(tx: IDBTransaction, id: string): Promise<TaggedBookmark[]> {
+export async function readBookmarks(tx: IDBTransaction, id: string, active?: ReadonlyMap<string, number>): Promise<TaggedBookmark[]> {
   const range = scoped(id);
   const [messages, headings]: [Bookmark[], Bookmark[]] = await Promise.all([
     request(tx.objectStore('bookmarks').getAll(range)), request(tx.objectStore('headingBookmarks').getAll(range)),
   ]);
-  return [...messages.map(mark => bookmarkView(mark)), ...headings.map(mark => bookmarkView(mark, mark.headingId))];
+  const marks = [...messages.map(mark => bookmarkView(mark)), ...headings.map(mark => bookmarkView(mark, mark.headingId))];
+  return active ? marks.filter(mark => active.has(mark.messageId)) : marks;
 }
 
 function normalizeTags(input: readonly string[] | undefined, legacySort: boolean) {
@@ -48,6 +49,7 @@ export function bookmarks(io: Connection) {
     const { conversationId, messageId, headingId } = target;
     const { store, key } = bookmarkAddress(tx, target);
     const row = await conversation(tx, conversationId);
+    if (row.branch) requireFound(row.messageIds.includes(messageId) ? messageId : undefined);
     const record: Bookmark | undefined = await request(store.get(key));
     const old = record && bookmarkView(record, headingId);
     if (options.existing) requireFound(old);
@@ -75,7 +77,7 @@ export function bookmarks(io: Connection) {
     const source = from.trim(), destination = to?.trim();
     if (source === destination) return outcome(0);
     let changed = 0;
-    for (const mark of await readBookmarks(tx, id)) {
+    for (const mark of await readBookmarks(tx, id, activeOrder(row))) {
       if (!mark.tags.includes(source)) continue;
       const tags = new Set(mark.tags);
       tags.delete(source);
@@ -93,9 +95,9 @@ export function bookmarks(io: Connection) {
     updateBookmarkNote: (target: MessageRef, note: string, signal?: AbortSignal) => edit(target, { note }, signal, { existing: true }),
     setBookmarkTags: (target: MessageRef, tags: readonly string[], signal?: AbortSignal) =>
       edit(target, { tags }, signal, { existing: true, legacySort: true }),
-    listBookmarks: (id: string, signal?: AbortSignal) => io.read(bookmarkStores, signal, async (tx) => {
+    listBookmarks: (id: string, signal?: AbortSignal) => io.read(['conversations', ...bookmarkStores], signal, async (tx) => {
       requireInput(validId(id), 'Invalid conversation ID.');
-      return readBookmarks(tx, id);
+      return readBookmarks(tx, id, activeOrder(await get<ConversationRow>(tx, 'conversations', id)));
     }),
     removeBookmark: (target: MessageRef, signal?: AbortSignal) => io.write(target.conversationId, signal, async (tx) => {
       const id = target.conversationId;
@@ -106,10 +108,10 @@ export function bookmarks(io: Connection) {
       touch(tx, row);
       return outcome(undefined, true);
     }),
-    listTags: (id: string, signal?: AbortSignal) => io.read(bookmarkStores, signal, async (tx) => {
+    listTags: (id: string, signal?: AbortSignal) => io.read(['conversations', ...bookmarkStores], signal, async (tx) => {
       requireInput(validId(id), 'Invalid conversation ID.');
       const counts = new Map<string, number>();
-      for (const mark of await readBookmarks(tx, id)) {
+      for (const mark of await readBookmarks(tx, id, activeOrder(await get<ConversationRow>(tx, 'conversations', id)))) {
         for (const tag of mark.tags) counts.set(tag, (counts.get(tag) ?? 0) + 1);
       }
       return [...counts.keys()].sort().map(tag => ({ tag, bookmarkCount: counts.get(tag)! }));

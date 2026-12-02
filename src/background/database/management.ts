@@ -57,8 +57,8 @@ export function dataManagement(io: Connection) {
         }
         const reset = (row: ConversationRow) => {
           const alreadyEmpty = row.clearedAt !== undefined && !row.titleKeys.length && row.messageIds.length === 0 &&
-            !row.historyStartReached && !row.authoritative;
-          row.clearedAt = Math.max(row.clearedAt ?? 0, now, row.urlObservedAt, row.titleObservedAt);
+            !row.historyStartReached && !row.authoritative && !row.branch;
+          row.clearedAt = Math.max(row.clearedAt ?? 0, now, row.urlObservedAt, row.titleObservedAt, row.branch?.switchedAt ?? 0);
           counts.put(emptyCounts(row.conversationId));
           if (alreadyEmpty) {
             conversations.put(row);
@@ -69,6 +69,7 @@ export function dataManagement(io: Connection) {
           row.historyStartReached = false;
           row.epoch = crypto.randomUUID();
           delete row.authoritative;
+          delete row.branch;
           touch(tx, row);
           changed.add(row.conversationId);
         };

@@ -1,6 +1,6 @@
 import type { MessageRef, PromptTemplate, TopicGroup } from '../../shared';
 import { Connection, conversation, outcome, touch } from './connection';
-import { sameOrder, summary, type ConversationRow } from './records';
+import { activeOrder, sameOrder, summary, type ConversationRow } from './records';
 import { DataError, get, request, requireFound, requireInput, scoped, validId } from './transaction';
 
 function displayOrder(ids: string[], saved?: readonly string[]): string[] {
@@ -19,8 +19,10 @@ async function topicOrder(tx: IDBTransaction, row: ConversationRow): Promise<str
   return displayOrder(keys.map(key => (key as [string, string])[1]), row.topicOrder);
 }
 
-export async function readTopics(tx: IDBTransaction, id: string, order?: readonly string[]): Promise<TopicGroup[]> {
-  const groups: TopicGroup[] = await request(tx.objectStore('topicGroups').getAll(scoped(id)));
+export async function readTopics(tx: IDBTransaction, id: string, order?: readonly string[], active?: ReadonlyMap<string, number>): Promise<TopicGroup[]> {
+  const stored: TopicGroup[] = await request(tx.objectStore('topicGroups').getAll(scoped(id)));
+  const groups = active ? stored.map(group => ({ ...group, messageIds: group.messageIds.filter(key => active.has(key))
+    .sort((a, b) => active.get(a)! - active.get(b)!) })) : stored;
   if (!order?.length) return groups;
   const byId = new Map(groups.map(group => [group.id, group]));
   return displayOrder([...byId.keys()], order).map(topicId => byId.get(topicId)!);
@@ -75,6 +77,7 @@ export function library(io: Connection) {
         const key = [target.conversationId, target.messageId];
         requireInput(Array.isArray(topicIds) && topicIds.every(validId), 'Invalid topic IDs.');
         const row = await conversation(tx, target.conversationId);
+        if (row.branch) requireFound(row.messageIds.includes(target.messageId) ? target.messageId : undefined);
         requireFound(await request(tx.objectStore('messages').getKey(key)));
         const topics: TopicGroup[] = await request(tx.objectStore('topicGroups').getAll(scoped(target.conversationId)));
         const known = new Set(topics.map((topic) => topic.id));
@@ -86,7 +89,7 @@ export function library(io: Connection) {
           const included = topic.messageIds.includes(target.messageId);
           if (included === wanted.has(topic.id)) continue;
           const messageIds = included ? topic.messageIds.filter((id) => id !== target.messageId) :
-            [...topic.messageIds, target.messageId].sort((a, b) => order.get(a)! - order.get(b)!);
+            [...topic.messageIds, target.messageId].sort((a, b) => (order.get(a) ?? Infinity) - (order.get(b) ?? Infinity));
           tx.objectStore('topicGroups').put({ ...topic, messageIds });
           changed = true;
         }
@@ -96,7 +99,7 @@ export function library(io: Connection) {
     listTopics: (id: string, signal?: AbortSignal) => io.read(['conversations', 'topicGroups'], signal, async (tx) => {
       requireInput(validId(id), 'Invalid conversation ID.');
       const row = await get<ConversationRow>(tx, 'conversations', id);
-      return readTopics(tx, id, row?.topicOrder);
+      return readTopics(tx, id, row?.topicOrder, activeOrder(row));
     }),
     deleteTopic: (id: string, topicId: string, signal?: AbortSignal) => io.write(id, signal, async (tx) => {
       requireInput(validId(topicId), 'Invalid topic ID.');

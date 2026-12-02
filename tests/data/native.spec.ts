@@ -22,6 +22,16 @@ test('migrates and resumes 1,000 real IndexedDB messages inside the extension wo
   console.info('Chromium IndexedDB QA:', JSON.stringify(report));
 });
 
+test('publishes one selected branch across native connections and restores its original searchable tail after reopening', async ({ page, context }) => {
+  const report = await runInWorker('runNativeBranchChecks', page, context);
+  expect(report.notification).toMatchObject({ ok: true, value: { items: [{ messageId: 'first' }, { messageId: 'edited' }], bookmarks: [] } });
+  expect(report.whileAway.hits).toEqual([]);
+  expect(report.restored).toMatchObject({ items: [{ messageId: 'first' }, { messageId: 'original' }, { messageId: 'original-tail' }],
+    bookmarks: [{ messageId: 'original-tail', note: 'Keep this' }] });
+  expect(report.search.hits.map(hit => hit.messageId)).toEqual(['original', 'original-tail']);
+  expect(report.coverage).toMatchObject({ loadedCount: 3, indexedCount: 3, pendingCount: 0 });
+});
+
 test('upgrades the v3 store in real Chromium, shares profile preferences and keeps user annotations through an index clear', async ({ page, context }) => {
   const report = await runInWorker('runNativeFeatureChecks', page, context);
   expect(report.before).toMatchObject({ revision: 9, messageCount: 1, bookmarks: [{ messageId: 'reply' }, { headingId: 'first' }] });

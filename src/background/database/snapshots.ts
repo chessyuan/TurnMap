@@ -1,7 +1,8 @@
 import type { ConversationSnapshot, MessageHeading } from '../../shared';
 import { titleKeys } from '../../shared/indexing/text';
+import { selectBranch, validateSwitch } from './branches';
 import { outcome, touch } from './connection';
-import { allIndexesClearedAt, emptyCounts, summary, type ConversationRow, type Counts, type StoredMessage } from './records';
+import { allIndexesClearedAt, emptyCounts, inactiveIds, isActive, summary, type CachedMessage, type ConversationRow, type Counts } from './records';
 import { DataError, get, requireFound, requireInput, validId } from './transaction';
 
 const conflict = () => new DataError('ORDER_CONFLICT', 'The observed window cannot be placed reliably.');
@@ -66,26 +67,38 @@ export async function ingest(tx: IDBTransaction, snapshot: ConversationSnapshot)
     if (m.headings !== undefined) validateHeadings(m.headings);
     unique.add(m.messageId);
   }
+  const evidence = snapshot.branchSwitch;
+  if (evidence !== undefined) validateSwitch(evidence, [...unique]);
   const previous = await get<ConversationRow>(tx, 'conversations', id);
   const clearedAt = previous ? previous.clearedAt : await get<number>(tx, 'profileSettings', allIndexesClearedAt);
   if (clearedAt !== undefined && observedAt <= clearedAt) {
     if (previous) return outcome(summary(previous));
     throw new DataError('ORDER_CONFLICT', 'The captured window predates the last index clear.');
   }
+  if (previous?.branch && (observedAt < previous.branch.switchedAt ||
+    (observedAt === previous.branch.switchedAt && !evidence))) return outcome(summary(previous));
   const row: ConversationRow = previous ?? { conversationId: id, title: metadata.title, url: metadata.url,
     titleObservedAt: metadata.title === null ? -1 : observedAt, urlObservedAt: observedAt, epoch: crypto.randomUUID(),
     revision: 0, historyStartReached: false, messageIds: [], topicOrder: [], titleKeys: titleKeys(id, metadata.title),
     ...(clearedAt === undefined ? {} : { clearedAt }) };
   const counts = previous ? requireFound(await get<Counts>(tx, 'indexMetadata', id)) : emptyCounts(id);
-  let changed = !previous, countsChanged = !previous;
+  const lastSwitch = row.branch?.switchedAt;
+  const switched = evidence ? await selectBranch(tx, row, counts, evidence, observedAt, unique) : false;
+  if (row.branch) {
+    const hidden = inactiveIds(row);
+    if (snapshot.messages.some(m => hidden.has(m.messageId)) ||
+      (!evidence && placement.kind !== 'overlap' && hidden.has(placement.anchorId))) throw conflict();
+  }
+  let changed = !previous || switched, countsChanged = !previous || switched;
   const confirmed = row.authoritative && row.authoritative.at >= observedAt ? new Set(row.authoritative.ids) : undefined;
   const window = await Promise.all(snapshot.messages.map(async (m) => {
     if (confirmed && !confirmed.has(m.messageId)) return null;
     const key = [id, m.messageId];
     const [old, tombstone, seen] = await Promise.all([
-      get<StoredMessage>(tx, 'messages', key), get<{ deletedAt: number }>(tx, 'tombstones', key),
+      get<CachedMessage>(tx, 'messages', key), get<{ deletedAt: number }>(tx, 'tombstones', key),
       get<{ observedAt: number }>(tx, 'observations', key),
     ]);
+    if (old && !isActive(old)) throw conflict();
     if (tombstone && tombstone.deletedAt >= observedAt) return null;
     if (tombstone) tx.objectStore('tombstones').delete(key);
     const watermark = Math.max(old?.observedAt ?? -1, seen?.observedAt ?? -1);
@@ -114,7 +127,9 @@ export async function ingest(tx: IDBTransaction, snapshot: ConversationSnapshot)
     return m.messageId;
   }));
   const visible = window.filter((key): key is string => key !== null);
-  row.messageIds = mergeOrder(row.messageIds, visible, placement);
+  if (evidence && (!visible.includes(evidence.nextMessageId) ||
+    (evidence.predecessorId && unique.has(evidence.predecessorId) && !visible.includes(evidence.predecessorId)))) throw conflict();
+  row.messageIds = mergeOrder(row.messageIds, visible, evidence ? { kind: 'overlap' } : placement);
   const start = historyStartReached && (visible.length > 0 || (!snapshot.messages.length && !row.messageIds.length));
   if (start && !row.historyStartReached) { row.historyStartReached = true; changed = true; }
   const newerTitle = metadata.title !== null && (observedAt > row.titleObservedAt || row.title === null);
@@ -131,7 +146,7 @@ export async function ingest(tx: IDBTransaction, snapshot: ConversationSnapshot)
     row.urlObservedAt = observedAt;
   }
   if (changed) touch(tx, row);
-  else if (advanceTitle || advanceUrl) tx.objectStore('conversations').put(row);
+  else if (advanceTitle || advanceUrl || row.branch?.switchedAt !== lastSwitch) tx.objectStore('conversations').put(row);
   if (countsChanged) tx.objectStore('indexMetadata').put(counts);
   return outcome(summary(row), changed);
 }
