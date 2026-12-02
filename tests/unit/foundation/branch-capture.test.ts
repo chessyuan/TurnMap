@@ -71,3 +71,27 @@ it('continues capturing a new edit while a previous cache repair waits for its a
   await new Promise(resolve => setImmediate(resolve));
   expect(applySnapshot.mock.calls.map(([s]) => s)).toEqual([first, second]);
 });
+
+it('holds an unanchored native selection until the page excludes the old ID, including public cards without previews', async () => {
+  const live = { ...snapshot('new'), branchCheck: { previousMessageId: 'old' } };
+  const applySnapshot = vi.fn<MessageRepository['applySnapshot']>().mockResolvedValue(ok(index));
+  const head = vi.fn()
+    .mockResolvedValueOnce(ok({ items: [row('root')], publicMessageIds: ['root', 'old'], before: null, tip: 'old', owner: 'owner' }))
+    .mockResolvedValue(page(['root', 'new'], null));
+  const observe = vi.fn();
+  const capture = branchCapture({ repository: { applySnapshot, getIndex: async () => ok(index) },
+    adapter: { async *observe() { yield ok(snapshot('new')); } }, observe, head, read: vi.fn() });
+  vi.useFakeTimers();
+  try {
+    expect(await capture(live)).toEqual(expect.objectContaining({ ok: false }));
+    await vi.advanceTimersByTimeAsync(400);
+    await capture({ ...snapshot('new'), observedAt: 18 });
+    expect(applySnapshot).not.toHaveBeenCalled();
+    expect(head).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(650);
+    expect(applySnapshot).toHaveBeenCalledTimes(1);
+    expect(observe.mock.lastCall?.[0].branchSwitch).toEqual({
+      previousMessageId: 'old', nextMessageId: 'new', verifiedPath: ['root', 'new'],
+    });
+  } finally { vi.useRealTimers(); }
+});

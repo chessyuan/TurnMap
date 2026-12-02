@@ -58,12 +58,15 @@ async function completePath(id: string, head: DirectoryPage, read: ReadPage, sig
   return chunks.reverse().flat();
 }
 
-function repairEvidence(index: ConversationIndex, path: string[], snapshot: ConversationSnapshot): Proof | undefined {
+function repairEvidence(index: ConversationIndex | null, path: string[], snapshot: ConversationSnapshot,
+  selectedFrom?: string): Proof | undefined {
   const positions = new Map(path.map((key, i) => [key, i]));
-  if (positions.size !== path.length) return;
-  const cut = index.items.findIndex(m => !positions.has(m.messageId));
-  if (cut < 0) return;
-  const parent = index.items[cut - 1]?.messageId;
+  if (positions.size !== path.length || (selectedFrom && positions.has(selectedFrom))) return;
+  const items = index?.items ?? [];
+  const cut = items.findIndex(m => !positions.has(m.messageId));
+  const retired = selectedFrom ?? items[cut]?.messageId;
+  if (!retired) return;
+  const parent = items[cut - 1]?.messageId;
   const after = parent === undefined ? 0 : positions.get(parent)! + 1;
   // A second tab may be viewing another branch of the same conversation.
   // Confirm the order of every mounted ID and require a witness beyond the fork.
@@ -76,7 +79,7 @@ function repairEvidence(index: ConversationIndex, path: string[], snapshot: Conv
     previous = position;
   }
   if (!next) return;
-  return { previousMessageId: index.items[cut]!.messageId, nextMessageId: next, verifiedPath: path };
+  return { previousMessageId: retired, nextMessageId: next, verifiedPath: path };
 }
 
 interface CaptureInputs {
@@ -91,12 +94,14 @@ interface CaptureInputs {
 export function branchCapture({ repository, adapter, observe, head, read }: CaptureInputs): MessageRepository['applySnapshot'] {
   let first = true;
   let checked: DirectoryPage | undefined;
+  let selection: { from: string; until: number; retries: number; windowIds?: string[] } | undefined;
   let pending: { window: ConversationSnapshot; controller: AbortController } | undefined;
   const sameIds = (a: ConversationSnapshot, b: ConversationSnapshot) => a.messages.length === b.messages.length &&
     a.messages.every((m, i) => m.messageId === b.messages[i]!.messageId);
-  async function recover(snapshot: ConversationSnapshot, index: ConversationIndex, initial: boolean, signal: AbortSignal) {
-    const id = index.conversationId;
-    let fresh = !!snapshot.branchSwitch;
+  async function recover(snapshot: ConversationSnapshot, index: ConversationIndex | null, initial: boolean,
+    signal: AbortSignal, selectedFrom?: string) {
+    const id = snapshot.metadata.conversationId;
+    let fresh = !!snapshot.branchSwitch || !!selectedFrom;
     let latest = await head(signal, fresh);
     if (!latest.ok || signal.aborted || !latest.value.publicMessageIds) return;
     const mounted = snapshot.messages;
@@ -109,14 +114,16 @@ export function branchCapture({ repository, adapter, observe, head, read }: Capt
       ids = new Set(latest.value.publicMessageIds);
     }
     if (checked === latest.value) return;
-    if (latest.value.before !== null) {
+    if (selectedFrom && ids.has(selectedFrom)) return 'lagging';
+    if (!selectedFrom && index && latest.value.before !== null) {
       const shared = index.items.findIndex(m => ids.has(m.messageId));
       if (shared >= 0 && index.items.slice(shared).every(m => ids.has(m.messageId))) return;
       if (!initial && !fresh && !mounted.some(m => ids.has(m.messageId))) return;
     }
     const path = await completePath(id, latest.value, read, signal);
     if (!path || signal.aborted) return;
-    const evidence = repairEvidence(index, path, snapshot);
+    if (selectedFrom && path.includes(selectedFrom)) return 'lagging';
+    const evidence = repairEvidence(index, path, snapshot, selectedFrom);
     if (!evidence) return;
     if (!fresh && latest.value.before === null) {
       // A cached page can belong to an earlier selection in another tab.
@@ -131,13 +138,18 @@ export function branchCapture({ repository, adapter, observe, head, read }: Capt
         observedAt: snapshot.observedAt, placement: { kind: 'overlap' } }, signal);
       if (repaired.ok && !signal.aborted) {
         checked = latest.value;
-        if (!initial && !snapshot.branchSwitch) observe({ ...current.value, branchSwitch: evidence });
+        if (selectedFrom === selection?.from) selection = undefined;
+        if (selectedFrom || (!initial && !snapshot.branchSwitch)) observe({ ...current.value, branchSwitch: evidence });
       }
       return;
     }
   }
   return async (snapshot, signal) => {
-    if (pending && (snapshot.branchSwitch || !sameIds(snapshot, pending.window))) {
+    if (snapshot.branchCheck) selection = { from: snapshot.branchCheck.previousMessageId, until: Date.now() + 30_000, retries: 0 };
+    else if (selection && (snapshot.branchSwitch || Date.now() > selection.until || snapshot.messages.some(m => m.messageId === selection?.from))) {
+      selection = undefined;
+    }
+    if (pending && (snapshot.branchSwitch || snapshot.branchCheck || !sameIds(snapshot, pending.window))) {
       pending.controller.abort();
       pending = undefined;
     }
@@ -146,17 +158,35 @@ export function branchCapture({ repository, adapter, observe, head, read }: Capt
     const initial = first && snapshot.messages.length > 0;
     if (initial) first = false;
     const prior = initial ? await repository.getIndex(id, signal) : undefined;
-    const write = await repository.applySnapshot(snapshot, signal);
+    const intent = selection;
+    // A control click can replace every mounted node. Do not guess a splice before verifying the active site path.
+    const write = intent ? failure('ORDER_CONFLICT', 'Checking the selected message version.') : await repository.applySnapshot(snapshot, signal);
     const conflict = !write.ok && write.error.code === 'ORDER_CONFLICT';
     if (signal?.aborted || !snapshot.messages.length || pending || (!write.ok && !conflict)) return write;
     if (!conflict && (!initial || !prior?.ok || !prior.value?.messageCount || snapshot.branchSwitch)) return write;
+    if (intent?.windowIds?.length === snapshot.messages.length &&
+        intent.windowIds.every((key, i) => key === snapshot.messages[i]!.messageId)) return write;
     const stored = prior ?? await repository.getIndex(id, signal);
-    if (!stored.ok || !stored.value?.items.length || signal?.aborted) return write;
+    if (!stored.ok || (!intent && !stored.value?.items.length) || signal?.aborted) return write;
     const request = { window: snapshot, controller: new AbortController() };
+    if (intent) intent.windowIds = snapshot.messages.map(m => m.messageId);
     pending = request;
     const signals = [request.controller.signal, AbortSignal.timeout(120_000)];
     if (signal) signals.push(signal);
-    void recover(snapshot, stored.value, initial, AbortSignal.any(signals))
+    const life = AbortSignal.any(signals);
+    const verify = async () => {
+      while (!life.aborted) {
+        const state = await recover(snapshot, stored.value, initial, life, intent?.from);
+        if (state !== 'lagging' || !intent || intent !== selection || intent.retries >= 2 || life.aborted) return;
+        const delay = ++intent.retries === 1 ? 650 : 1800;
+        await new Promise<void>(resolve => {
+          const stop = () => { clearTimeout(timer); life.removeEventListener('abort', stop); resolve(); };
+          const timer = setTimeout(stop, delay);
+          life.addEventListener('abort', stop, { once: true });
+        });
+      }
+    };
+    void verify()
       .catch(() => { /* The local write has completed. A later observation can retry recovery. */ })
       .finally(() => { if (pending === request) pending = undefined; });
     return write;

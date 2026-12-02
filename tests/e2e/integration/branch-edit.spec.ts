@@ -170,3 +170,25 @@ test('changing an answer version keeps the prompt, drops its old descendants and
   await chat.version('alternative-a3', 'Previous', original);
   await expectQuestions(chat.rail, original);
 });
+
+test('verifies a previously unseen version after the whole virtual window is replaced and the account head initially lags', async ({ page }) => {
+  const common = rounds('前缀', 7), old = [...common, ...rounds('当前版', 3)];
+  const alternate = [...common, ...rounds('未见版', 3)];
+  const chat = await branchPage(page, old, 6, false);
+  await expectQuestions(chat.rail, old);
+  await expect((await panelTab(page, '目录')).getByRole('button', { name: '定位到 当前版提问3', exact: true })).toBeVisible();
+  const read = page.waitForRequest(r => r.url().includes('/backend-api/conversations/' + chat.id + '?'), { timeout: 6000 });
+  await chat.version(old[7]!.key, 'Previous', alternate, 7);
+  await read;
+  // No old node remains mounted, and all three new prompts are potential candidates.
+  await expect(chat.article(old[7]!.key)).toHaveCount(0);
+  await expect(chat.article(alternate[9]!.key)).toBeVisible();
+  chat.server(alternate);
+  await expectQuestions(chat.rail, alternate);
+  const toc = await panelTab(page, '目录');
+  await expect(toc.getByRole('button', { name: '定位到 未见版提问3', exact: true })).toBeVisible();
+  await expect(toc.getByRole('button', { name: '定位到 当前版提问3', exact: true })).toHaveCount(0);
+  const continued = [...alternate, ...rounds('首切续', 1)];
+  await chat.send(continued, 7);
+  await expectQuestions(chat.rail, continued);
+});
