@@ -137,12 +137,12 @@ test('verifies a paginated active branch when a reopened historical window does 
   const common = rounds('旧起点', 8), old = [...common, ...rounds('旧路径', 24)];
   const selected = [...common, ...rounds('现路径', 23)];
   const chat = await branchPage(page, old, 29);
-  await expect((await panelTab(page, '目录')).getByRole('button', { name: '定位到 旧路径24', exact: true })).toBeVisible();
+  await expect((await panelTab(page, '目录')).getByRole('button', { name: '定位到 ' + old.at(-1)!.question, exact: true })).toBeVisible();
   const previousPage = page.waitForRequest(r => r.url().includes(chat.id + '/messages?'));
   await chat.reopen(selected, 28);
   await previousPage;
   await expectQuestions(chat.rail, selected.slice(-15));
-  await expect((await panelTab(page, '目录')).getByRole('button', { name: '定位到 现路径23', exact: true })).toBeVisible();
+  await expect((await panelTab(page, '目录')).getByRole('button', { name: '定位到 ' + selected.at(-1)!.question, exact: true })).toBeVisible();
   const extended = [...selected, ...rounds('验后', 1)];
   await chat.send(extended, 28);
   await expect(chat.rail.getByRole('option', { name: /验后提问1$/ })).toBeVisible();

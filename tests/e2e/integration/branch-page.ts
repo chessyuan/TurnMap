@@ -13,7 +13,8 @@ export const rounds = (name: string, count: number): Turn[] => Array.from({ leng
   question: name + '提问' + (i + 1), answer: name + '回答' + (i + 1),
 }));
 
-export async function branchPage(page: Page, initial: Turn[], visibleFrom = 0, useAria = true) {
+export async function branchPage(page: Page, initial: Turn[], visibleFrom = 0, useAria = true,
+  graph?: (id: string, selected: Turn[]) => object) {
   const id = conversationId();
   let selected = initial;
   let server = initial;
@@ -23,13 +24,17 @@ export async function branchPage(page: Page, initial: Turn[], visibleFrom = 0, u
     return items.flatMap(t => [
       { id: t.key, author: { role: 'user' }, content: { content_type: 'text', parts: [t.question] } },
       { id: t.answerKey ?? t.key + '-a', author: { role: 'assistant' }, content: { content_type: 'text', parts: [t.answer] } },
-    ]);
+    ].filter(message => message.content.parts[0]));
   }
   await page.route('https://chatgpt.com/api/auth/session', r => r.fulfill({ json: { accessToken: 'test-fixture' } }));
   await page.route('https://chatgpt.com/backend-api/conversation/' + id, r => r.fulfill({ status: 404 }));
   await page.route('https://chatgpt.com/backend-api/conversations/' + id + '**', async r => {
     const q = new URL(r.request().url()).searchParams;
     const branch = server;
+    if (graph) {
+      await r.fulfill({ json: graph(id, branch) });
+      return;
+    }
     const before = Number(q.get('before') ?? branch.length);
     const start = Math.max(0, before - Number(q.get('num_turns')));
     if (q.has('before') && olderGate) await olderGate;
@@ -56,6 +61,7 @@ export async function branchPage(page: Page, initial: Turn[], visibleFrom = 0, u
         for (const [i, turn] of view.turns.entries()) {
           if (i < view.from || i >= (view.until ?? view.turns.length)) continue;
           for (const role of ['user', 'assistant'] as const) {
+            if (role === 'assistant' && !turn.answer) continue;
             const article = document.createElement('article');
             article.dataset.turnKey = turn.key;
             const pos = i * 2 + (role === 'user' ? 1 : 2);

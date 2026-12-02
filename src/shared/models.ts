@@ -33,7 +33,7 @@ export interface ConversationSnapshot {
   readonly metadata: ConversationMetadata;
   readonly observedAt: number;
   readonly messages: readonly ConversationMessage[];
-  /** Positive evidence of two alternatives at one branch point. The replacement is in messages. */
+  /** Observed alternatives at a fork, or a verified path repairing a previous index. The new witness is in messages. */
   readonly branchSwitch?: {
     readonly previousMessageId: MessageId;
     readonly nextMessageId: MessageId;
@@ -72,7 +72,7 @@ export interface IndexSummary {
 export interface ConversationIndex extends IndexSummary {
   readonly metadata: ConversationMetadata;
   readonly items: readonly NavigationItem[];
-  /** All saved targets, including individual headings, in this revision. */
+  /** Saved targets on this active branch, including individual headings, in this revision. */
   readonly bookmarks?: readonly Bookmark[];
   /** Display order is the order of this array. */
   readonly topics?: readonly TopicGroup[];

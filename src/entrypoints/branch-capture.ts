@@ -30,8 +30,8 @@ export function branchPages(id: string, batch: () => number) {
 
 // Only an initial site page and contiguous cursor pages from that same tip can prove an entire branch.
 async function completePath(id: string, head: DirectoryPage, read: ReadPage, signal: AbortSignal) {
-  const ids = (page: DirectoryPage) => page.items.map(item => item.messageId);
-  const chunks = [ids(head)];
+  if (!head.publicMessageIds) return;
+  const chunks = [head.publicMessageIds];
   const known = new Set(chunks[0]);
   const used = new Set<string>();
   let before = head.before;
@@ -40,7 +40,8 @@ async function completePath(id: string, head: DirectoryPage, read: ReadPage, sig
     used.add(before);
     const result = await read(id, before, 100, head.owner, signal);
     if (!result.ok || result.value.tip !== head.tip || result.value.owner !== head.owner) return;
-    const rows = ids(result.value);
+    const rows = result.value.publicMessageIds;
+    if (!rows) return;
     const overlap = rows.findIndex(key => known.has(key));
     if (overlap >= 0 && rows.slice(overlap).some((key, i) => key !== chunks.at(-1)?.[i])) return;
     const older = overlap < 0 ? rows : rows.slice(0, overlap);
@@ -52,7 +53,7 @@ async function completePath(id: string, head: DirectoryPage, read: ReadPage, sig
   if (used.size) {
     const check = await read(id, null, 1, null, signal);
     if (!check.ok || check.value.tip !== head.tip || check.value.owner !== head.owner ||
-        check.value.items.at(-1)?.messageId !== head.items.at(-1)?.messageId) return;
+        !check.value.publicMessageIds || check.value.publicMessageIds.at(-1) !== head.publicMessageIds.at(-1)) return;
   }
   return chunks.reverse().flat();
 }
@@ -97,15 +98,15 @@ export function branchCapture({ repository, adapter, observe, head, read }: Capt
     const id = index.conversationId;
     let fresh = !!snapshot.branchSwitch;
     let latest = await head(signal, fresh);
-    if (!latest.ok || signal.aborted) return;
+    if (!latest.ok || signal.aborted || !latest.value.publicMessageIds) return;
     const mounted = snapshot.messages;
-    let ids = new Set(latest.value.items.map(m => m.messageId));
+    let ids = new Set(latest.value.publicMessageIds);
     if (!initial && !fresh && mounted.some(m => ids.has(m.messageId)) && mounted.some(m => !ids.has(m.messageId))) {
       // An unlabelled edit can disagree with the cached page while sharing an earlier message.
       latest = await head(signal, true);
-      if (!latest.ok || signal.aborted) return;
+      if (!latest.ok || signal.aborted || !latest.value.publicMessageIds) return;
       fresh = true;
-      ids = new Set(latest.value.items.map(m => m.messageId));
+      ids = new Set(latest.value.publicMessageIds);
     }
     if (checked === latest.value) return;
     if (latest.value.before !== null) {
@@ -121,8 +122,8 @@ export function branchCapture({ repository, adapter, observe, head, read }: Capt
       // A cached page can belong to an earlier selection in another tab.
       const current = await head(signal, true);
       if (!current.ok || signal.aborted || current.value.before !== null || current.value.tip !== latest.value.tip ||
-          current.value.owner !== latest.value.owner || current.value.items.length !== path.length ||
-          !current.value.items.every((m, i) => m.messageId === path[i])) return;
+          current.value.owner !== latest.value.owner || current.value.publicMessageIds?.length !== path.length ||
+          !current.value.publicMessageIds.every((key, i) => key === path[i])) return;
     }
     for await (const current of adapter.observe(id, signal)) {
       if (!current.ok || signal.aborted || !sameIds(current.value, snapshot)) return;
@@ -153,7 +154,7 @@ export function branchCapture({ repository, adapter, observe, head, read }: Capt
     if (!stored.ok || !stored.value?.items.length || signal?.aborted) return write;
     const request = { window: snapshot, controller: new AbortController() };
     pending = request;
-    const signals = [request.controller.signal, AbortSignal.timeout(8_000)];
+    const signals = [request.controller.signal, AbortSignal.timeout(120_000)];
     if (signal) signals.push(signal);
     void recover(snapshot, stored.value, initial, AbortSignal.any(signals))
       .catch(() => { /* The local write has completed. A later observation can retry recovery. */ })

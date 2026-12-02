@@ -15,7 +15,7 @@ const snapshot = (...keys: string[]): ConversationSnapshot => ({
 const index: ConversationIndex = { conversationId: metadata.conversationId, metadata, revision: 1, historyStartReached: true, messageCount: 3,
   items: ['root', 'old', 'old-end'].map(row) };
 const page = (keys: string[], before: string | null, tip = 'new-end'): Result<DirectoryPage> =>
-  ok({ items: keys.map(row), before, tip, owner: 'owner' });
+  ok({ items: keys.map(row), publicMessageIds: keys, before, tip, owner: 'owner' });
 
 function recovery(first: Result<DirectoryPage>, current: ConversationSnapshot, pages: Result<DirectoryPage>[] = []) {
   const applySnapshot = vi.fn<MessageRepository['applySnapshot']>().mockResolvedValueOnce(conflict).mockResolvedValue(ok(index));
