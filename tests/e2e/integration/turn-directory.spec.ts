@@ -184,7 +184,7 @@ test('keyboard focus stays on the newly opened earlier batch', async ({ page }) 
   await expect(rail.getByRole('option', { selected: true })).toHaveAccessibleName(/继续 88$/u);
   await older.press('Enter');
   await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', '30');
-  await older.press('Tab');
+  await page.keyboard.press('Tab');
   await expect(rail).toBeFocused();
   await expect(rail.locator('[data-focus]')).toHaveAccessibleName('提问 1，继续 61');
   await rail.press('ArrowDown');
