@@ -51,12 +51,21 @@ export interface HistoryTranscript {
   readonly omittedParts: number;
 }
 
+/** A live catalog may contain usable targets even if an individual source stopped early. */
+export interface HistoryCatalog {
+  readonly conversations: readonly ConversationMetadata[];
+  /** Empty only when all available account listings reached a normal end. */
+  readonly warnings: readonly string[];
+}
+
 export interface ConversationHistorySource {
   list(signal: AbortSignal): Promise<Result<readonly ConversationMetadata[]>>;
+  /** Returns verified identities with any source-specific coverage warnings. */
+  listCatalog?(signal: AbortSignal): Promise<Result<HistoryCatalog>>;
   read(conversationId: string, signal: AbortSignal, source?: HistoryTranscript['source']): Promise<Result<HistoryTranscript>>;
   /** Imported files stay available in this options tab independently of the online catalog. */
   listFiles?(): readonly ConversationMetadata[];
-  /** User-selected, locally extracted ChatGPT conversation JSON files. */
+  /** User-selected ChatGPT export archives or extracted conversation JSON files. */
   loadFiles?(files: readonly File[], signal: AbortSignal): Promise<Result<number>>;
 }
 

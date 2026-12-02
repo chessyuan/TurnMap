@@ -6,6 +6,8 @@
 
 ## 设置与工具增补
 
+从 0.2.2 起，选项页可调用可选的 `ConversationHistorySource.listCatalog(signal)`。其成功结果 `HistoryCatalog` 包含同一次读取中已识别的 `conversations` 及 `warnings`。各类账号目录均已读到终点时，提示数组为空。只读到部分页面、项目不可访问或通过打开的聊天页面补充可见会话时，列出覆盖范围。部分结果仍可选择和导出，每段正文继续单独验证。旧 `list()` 的完整目录成功语义和中止行为保持兼容。
+
 扩展选项页通过 `FeatureDataService` 访问现有扩展来源的 TurnMap IndexedDB。设置按字段在事务内合并，`watchSettings` 交付初值和已提交变更。清空索引以会话 ID 限定范围，传入 null 表示全部会话。收藏、主题归属、模板与偏好独立保留。清空收藏只影响收藏记录。MyPrompts 使用既有 profile 模板库，编辑和删除必须提供上次读取的 updatedAt。旧模板默认未分类。导出分页复用仓库和 SearchService，每批绑定同一代次与修订，报告历史起点证据、索引覆盖和无法解析的目标。[增补类型](../src/shared/features.ts)
 
 编译器使用 [models.ts](../src/shared/models.ts)、[ports.ts](../src/shared/ports.ts) 和 [result.ts](../src/shared/result.ts)。模块从 `src/shared` 的类型入口导入。下列表格规定调用时序、持久化和失败语义。公共签名和本文由主控同步修改。
