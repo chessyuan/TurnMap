@@ -49,6 +49,13 @@ h3 { font-size: 16px; }
 .field, .operation { display: grid; grid-template-columns: minmax(0,1fr) minmax(146px, auto); gap: 16px; align-items: center; min-height: 56px; padding-block: 9px; }
 .field + .field, .operation { border-top: 1px solid var(--rule); }
 .tm-export [role=status]:not(:empty) { margin-top: 10px; }
+.conversation-picker { padding-block-end: 13px; border-bottom: 1px solid var(--rule); }
+.catalog-tools { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
+.catalog-tools .notice { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.source-tools { margin-top: 8px; }
+.source-tools summary { width: fit-content; cursor: pointer; font-size: 14px; color: var(--accent); }
+.source-tools .field { padding-bottom: 0; }
+.source-tools input[type=file] { width: 100%; font-size: 13px; }
 .field-text { min-width: 0; display: grid; gap: 3px; }
 .field-label { font-size: 14px; font-weight: 550; }
 .field-text small, .help, .empty { font-size: 13px; color: var(--muted); }

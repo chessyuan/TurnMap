@@ -1,0 +1,174 @@
+import type { ConversationMetadata, FeatureDataService } from '../../../shared';
+import { action, element, field, notice, option, problem, report } from './controls';
+
+type Catalogs = Pick<FeatureDataService, 'listConversations' | 'history'>;
+type Origin = 'local' | 'account' | 'archive';
+type Entry = Partial<Record<Origin, ConversationMetadata>>;
+const labels = { local: '本地', account: '账号', archive: '文件' } satisfies Record<Origin, string>;
+
+/** Merges read-only catalogs by the stable conversation ID. Files belong to the page's history source. */
+export function createConversationPicker(doc: Document, data: Catalogs, label: string, initialId: string | undefined,
+  signal: AbortSignal, onSelection: () => void) {
+  const root = element(doc, 'div', 'conversation-picker');
+  const search = element(doc, 'input');
+  search.type = 'search';
+  search.placeholder = '标题或会话 ID';
+  const select = element(doc, 'select');
+  const counts = notice(doc);
+  const accountStatus = notice(doc);
+  const localStatus = notice(doc);
+  const fileStatus = notice(doc);
+  const refresh = action(doc, '刷新账号列表');
+  const files = element(doc, 'input');
+  files.type = 'file';
+  files.multiple = true;
+  files.accept = '.json,application/json';
+  const sourceTools = element(doc, 'details', 'source-tools');
+  sourceTools.append(element(doc, 'summary', '', '从官方导出文件读取'), field(doc, '选择官方导出 JSON', files,
+    '可同时选择导出包内的多个 conversations*.json 文件。文件仅在当前设置页读取。'), fileStatus);
+  const catalogTools = element(doc, 'div', 'catalog-tools');
+  catalogTools.append(counts, refresh);
+  root.append(field(doc, '搜索对话', search), field(doc, label, select), catalogTools, localStatus, accountStatus, sourceTools);
+  sourceTools.hidden = !data.history?.loadFiles;
+  refresh.hidden = !data.history;
+
+  let local: readonly ConversationMetadata[] = [];
+  let account: readonly ConversationMetadata[] = [];
+  let archive: readonly ConversationMetadata[] = [];
+  const entries = new Map<string, Entry>();
+  let requestedId = initialId ?? '';
+  let localRun = 0;
+  let localState: 'loading' | 'ready' | 'error' = 'loading';
+  let accountState: 'loading' | 'ready' | 'error' = 'loading';
+  let accountRequest: AbortController | undefined;
+  let loadingFiles = false;
+  let locked = false;
+
+  function availability() {
+    select.disabled = locked || !entries.size;
+    search.disabled = refresh.disabled = locked;
+    files.disabled = locked || loadingFiles;
+  }
+
+  function render() {
+    const needle = search.value.trim().toLocaleLowerCase();
+    const options = doc.createDocumentFragment();
+    options.append(option(doc, '', '请选择对话'));
+    let matches = 0;
+    for (const [id, entry] of entries) {
+      const records = [entry.account, entry.local, entry.archive];
+      if (needle && ![id, ...records.map(row => row?.title ?? '')].some(text => text.toLocaleLowerCase().includes(needle))) continue;
+      const title = records.find(row => row?.title)?.title;
+      const sources = (Object.keys(labels) as Origin[]).filter(key => entry[key]).map(key => labels[key]);
+      options.append(option(doc, id, (title ? title + ' · ' + id : id) + '（' + sources.join('、') + '）'));
+      matches++;
+    }
+    select.replaceChildren(options);
+    select.value = requestedId;
+    if (!select.value) select.selectedIndex = 0;
+    const localText = localState === 'ready' ? String(local.length) : localState === 'loading' ? '读取中' : '读取失败';
+    const accountText = !data.history ? '未连接' : accountState === 'ready' ? String(account.length) :
+      accountState === 'loading' ? '读取中' : '读取失败';
+    const summary = '本地 ' + localText + ' · 账号 ' + accountText + ' · 文件 ' + archive.length;
+    counts.textContent = (needle ? '匹配 ' + matches + ' / ' : '共 ') + entries.size + ' 个对话　' + summary;
+    availability();
+    onSelection();
+  }
+
+  function rebuild() {
+    entries.clear();
+    for (const [source, rows] of [['local', local], ['account', account], ['archive', archive]] as const) {
+      for (const metadata of rows) {
+        const entry = entries.get(metadata.conversationId) ?? {};
+        entry[source] = metadata;
+        entries.set(metadata.conversationId, entry);
+      }
+    }
+    render();
+  }
+
+  async function refreshLocal() {
+    const run = ++localRun;
+    try {
+      const result = await data.listConversations(signal);
+      if (signal.aborted || run !== localRun) return;
+      localState = result.ok ? 'ready' : 'error';
+      local = result.ok ? result.value : [];
+      report(localStatus, result.ok ? '' : '本地目录读取失败。' + problem(result.error), !result.ok);
+    } catch {
+      if (signal.aborted || run !== localRun) return;
+      localState = 'error'; local = [];
+      report(localStatus, '本地目录读取失败，请重新打开本分区。', true);
+    }
+    rebuild();
+  }
+
+  async function refreshAccount() {
+    if (!data.history || signal.aborted) return;
+    accountRequest?.abort();
+    const request = accountRequest = new AbortController();
+    accountState = 'loading';
+    report(accountStatus, '');
+    render();
+    try {
+      const result = await data.history.list(request.signal);
+      if (request.signal.aborted) return;
+      accountState = result.ok ? 'ready' : 'error';
+      account = result.ok ? result.value : [];
+      report(accountStatus, result.ok ? '' : '账号目录读取失败。' + result.error.message, !result.ok);
+    } catch {
+      if (request.signal.aborted) return;
+      accountState = 'error'; account = [];
+      report(accountStatus, '账号目录读取失败，请刷新账号列表重试。', true);
+    }
+    rebuild();
+  }
+
+  files.addEventListener('change', async () => {
+    const picked = Array.from(files.files ?? []);
+    if (!picked.length || locked || loadingFiles || signal.aborted || !data.history?.loadFiles) return;
+    loadingFiles = true;
+    availability();
+    report(fileStatus, '正在读取所选文件…');
+    try {
+      const result = await data.history.loadFiles(picked, signal);
+      if (signal.aborted) return;
+      report(fileStatus, result.ok ? '已读取 ' + result.value + ' 个对话。' : result.error.message, !result.ok);
+      archive = data.history.listFiles?.() ?? [];
+      rebuild();
+    } catch {
+      if (!signal.aborted) report(fileStatus, '读取文件失败，请重新选择官方导出的 JSON。', true);
+    } finally {
+      loadingFiles = false;
+      files.value = '';
+      availability();
+    }
+  });
+
+  search.addEventListener('input', () => {
+    if (locked) return;
+    requestedId = select.value;
+    render();
+    // Filtering a destructive target out requires selecting it again explicitly.
+    requestedId = select.value;
+  });
+  search.addEventListener('keydown', event => {
+    if (event.key === 'Enter') { event.preventDefault(); if (!select.disabled) select.focus(); }
+  });
+  select.addEventListener('change', () => { if (!locked) { requestedId = select.value; onSelection(); } });
+  refresh.onclick = () => { if (!locked) void refreshAccount(); };
+  signal.addEventListener('abort', () => accountRequest?.abort(), { once: true });
+  return {
+    root, select, get selected() { return entries.get(select.value); },
+    get localState() { return localState; },
+    setLocked(value: boolean) { locked = value; availability(); },
+    refreshLocal,
+    start() {
+      if (signal.aborted) return;
+      archive = data.history?.listFiles?.() ?? [];
+      rebuild();
+      void refreshLocal();
+      void refreshAccount();
+    },
+  };
+}

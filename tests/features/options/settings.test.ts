@@ -6,6 +6,25 @@ import { pageTarget } from '../../../src/options/app';
 
 afterEach(() => document.body.replaceChildren());
 
+it('defaults legacy settings to a visible search button and saves its toggle independently', async () => {
+  const { searchButtonVisible: _old, ...oldSettings } = DEFAULT_SETTINGS;
+  const legacy = { ...oldSettings, railVisible: false };
+  const update = vi.fn<FeatureDataService['updateSettings']>(async patch => normalizeSettings(legacy as TurnMapSettings, patch));
+  const ctrl = new AbortController();
+  const notify = mountSettings(document.body, { updateSettings: update }, ctrl.signal);
+  // A v0.2 service may replay the persisted record without the newer field.
+  notify(legacy as TurnMapSettings);
+  const toggle = document.querySelector<HTMLInputElement>('[aria-label="显示悬浮搜索按钮"]')!;
+  expect(toggle.checked).toBe(true);
+  expect(document.querySelector<HTMLInputElement>('[aria-label="显示轨道"]')!.checked).toBe(false);
+  toggle.click();
+  await vi.waitFor(() => expect(toggle.disabled).toBe(false));
+  expect(update).toHaveBeenCalledExactlyOnceWith({ searchButtonVisible: false }, ctrl.signal);
+  expect(toggle.checked).toBe(false);
+  expect(document.querySelector<HTMLInputElement>('[aria-label="显示轨道"]')!.checked).toBe(false);
+  ctrl.abort();
+});
+
 it('writes a single preference, observes cross-window changes and validates shortcut pairs', async () => {
   let stored = DEFAULT_SETTINGS;
   const update = vi.fn<FeatureDataService['updateSettings']>(async patch => {
