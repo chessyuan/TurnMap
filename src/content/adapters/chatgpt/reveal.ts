@@ -34,9 +34,7 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
   let seeker: IndexedScroll | undefined;
   let orderRequest: AbortController | undefined;
   let order: Result<readonly string[]> | undefined;
-  let aimed: Element | undefined;
-  let aimedTop = 0;
-  let aimedAt = 0;
+  let aim: { element: Element; scroller: Element; top: number; scrollTop: number; at: number } | undefined;
   let shell: Element | undefined;
   let shellAt = 0;
   let lastMove = Date.now();
@@ -61,18 +59,27 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
       const exact = reader.find(root, target.messageId, target.headingId);
       const now = Date.now();
       if (exact) {
-        if (aimed && visibleBounds(doc, exact)) {
+        if (aim && visibleBounds(doc, exact)) {
           reached = true;
           return { ok: true, value: undefined };
         }
         const top = exact.getBoundingClientRect().top;
-        if (exact !== aimed || Math.abs(top - aimedTop) > 1) {
-          remember(scrollContainer(doc, exact));
+        const scroller = scrollContainer(doc, exact);
+        if (aim?.element === exact && aim.scroller === scroller) {
+          const scrollDelta = scroller.scrollTop - aim.scrollTop;
+          // A moved viewport with an unchanged content offset is an independent scroll.
+          // Correct layout shifts, but leave a reader who has already moved on in place.
+          if ((userInputAt !== undefined && userInputAt >= aim.at) ||
+              (Math.abs(scrollDelta) > 1 && Math.abs(top - aim.top + scrollDelta) <= 1)) {
+            userInputAt = now;
+            return { ok: false, error: problem('ABORTED') };
+          }
+        }
+        if (aim?.element !== exact || aim.scroller !== scroller || Math.abs(top - aim.top) > 1) {
+          remember(scroller);
           exact.scrollIntoView(center);
-          aimed = exact;
-          aimedTop = exact.getBoundingClientRect().top;
-          aimedAt = now;
-        } else if (now - aimedAt >= 400) return notRendered();
+          aim = { element: exact, scroller, top: exact.getBoundingClientRect().top, scrollTop: scroller.scrollTop, at: now };
+        } else if (now - aim.at >= 400) return notRendered();
         await pause(view, 64, signal);
         continue;
       }
@@ -118,7 +125,7 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
           move.scroller.scrollTo({ top: move.top, behavior: 'instant' });
           lastMove = now;
         } else if (now - lastMove >= 5000) return notRendered();
-      } else if (!aimed || now - aimedAt > 1800) {
+      } else if (!aim || now - aim.at > 1800) {
         return notRendered();
       }
       await pause(view, 100, signal);

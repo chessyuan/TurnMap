@@ -124,3 +124,23 @@ it('can leave the middle of a very tall answer to reveal the immediately followi
   await vi.advanceTimersByTimeAsync(16_000);
   expect(await jump).toEqual({ ok: true, value: undefined });
 });
+
+it('yields to an independent scroll between aiming and checking the exact message', async () => {
+  const feed = thread();
+  feed.style.overflowY = 'auto';
+  const row = turn('selected', '继续');
+  feed.append(row);
+  const body = row.firstElementChild!;
+  Object.defineProperties(feed, {
+    clientHeight: { configurable: true, value: 240 }, scrollHeight: { configurable: true, value: 6000 },
+  });
+  vi.spyOn(feed, 'getBoundingClientRect').mockReturnValue(new DOMRect(0,0,600,240));
+  vi.spyOn(body, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 1200 - feed.scrollTop, 300, 40));
+  const aim = vi.spyOn(body, 'scrollIntoView').mockImplementation(() => { feed.scrollTop = 1100; });
+  const jump = createChatGPTAdapter(document).reveal({ conversationId: 'example', messageId: 'selected' });
+  expect(feed.scrollTop).toBe(1100);
+  feed.scrollTop = 2300;
+  expect(await jump).toMatchObject({ error: { code: 'ABORTED' } });
+  expect(feed.scrollTop).toBe(2300);
+  expect(aim).toHaveBeenCalledOnce();
+});
