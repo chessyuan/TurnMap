@@ -10,7 +10,7 @@ export async function requestOptions(section: FeatureSection, context: FeatureCo
 }
 
 /** The only destination allowed by the internal options request is our own page. */
-export async function openFeaturePage(section: unknown, context: unknown): Promise<Result<null>> {
+export async function openFeaturePage(section: unknown, context: unknown, opener?: chrome.tabs.Tab): Promise<Result<null>> {
   if (section !== 'settings' && section !== 'export' && section !== 'prompts' && section !== 'data') {
     return failure('INVALID_INPUT', '未知的设置分区。');
   }
@@ -23,7 +23,8 @@ export async function openFeaturePage(section: unknown, context: unknown): Promi
     }
   }
   try {
-    await chrome.tabs.create({ url: chrome.runtime.getURL('options.html') + '#' + hash.toString() });
+    await chrome.tabs.create({ url: chrome.runtime.getURL('options.html') + '#' + hash.toString(),
+      ...(opener?.id !== undefined && { openerTabId: opener.id, windowId: opener.windowId }) });
     return { ok: true, value: null };
   } catch { return failure('UNAVAILABLE', '无法打开插件设置。'); }
 }

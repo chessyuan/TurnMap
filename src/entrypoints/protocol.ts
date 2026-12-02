@@ -11,6 +11,10 @@ export const INDEX_PORT = 'turnmap/v1/index';
 export const SETTINGS_PORT = 'turnmap/v1/settings';
 export const OPEN_OPTIONS = 'turnmap/v1/open-options';
 export const READ_CONTEXT = 'turnmap/v1/read-context';
+export const HISTORY_PROBE = 'turnmap/v1/history-probe';
+export const HISTORY_PORT = 'turnmap/v1/account-history';
+
+export type HistoryCall = { method: 'list' } | { method: 'read'; conversationId: string };
 
 export interface DatabaseReady {
   version: number;

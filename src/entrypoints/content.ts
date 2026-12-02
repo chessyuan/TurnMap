@@ -7,6 +7,7 @@ import { createDataClient } from './data-client';
 import { createNavigation } from './navigation';
 import { watchSettings } from './index-feed';
 import { requestOptions } from './options-link';
+import { registerHistoryPort } from './history-port';
 import { OPEN_DATABASE, READ_CONTEXT, type DatabaseReady } from './protocol';
 
 function railPreferences(s: TurnMapSettings) {
@@ -110,4 +111,5 @@ async function start() {
   resume();
 }
 
+registerHistoryPort();
 void start().catch(() => console.warn('TurnMap could not initialize the extension.'));

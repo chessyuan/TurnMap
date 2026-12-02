@@ -85,7 +85,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, respond) => {
   }
   if (!raw || typeof raw !== 'object' || !('channel' in raw)) return;
   if (raw.channel === OPEN_OPTIONS && 'section' in raw) {
-    void openFeaturePage(raw.section, 'context' in raw ? raw.context : null).then(respond);
+    void openFeaturePage(raw.section, 'context' in raw ? raw.context : null, sender.tab).then(respond);
     return true;
   }
   if (!('id' in raw) || typeof raw.id !== 'string') return;
@@ -142,5 +142,5 @@ chrome.runtime.onConnect.addListener(port => {
 chrome.action.onClicked.addListener(async tab => {
   const context = tab.id === undefined ? null :
     await chrome.tabs.sendMessage(tab.id, READ_CONTEXT, { frameId: 0 }).catch(() => null);
-  await openFeaturePage('settings', context);
+  await openFeaturePage('settings', context, context ? tab : undefined);
 });
