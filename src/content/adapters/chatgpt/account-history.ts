@@ -176,15 +176,18 @@ export function readDirectoryPage(id: string, before: string | null, size: numbe
     if (!object(raw)) return incomplete();
     if (raw.conversation_id != null || raw.id != null) metadata(raw, id);
     const data = object(raw.conversation) ? raw.conversation : raw;
+    const publicMessageIds: string[] = [];
     if (object(data.mapping)) {
       if (before) return changed();
       const records = branchRecords(data, id);
-      return { items: directoryItems(id, records.records), before: null, tip: String(data.current_node), owner: null };
+      return { items: directoryItems(id, records.records, publicMessageIds), publicMessageIds,
+        before: null, tip: String(data.current_node), owner: null };
     }
     const page = historyPage(raw, id, !before, true);
     const sourceOwner = data.owner ?? data.conversation_owner ?? data.conversation_owner_id ?? data.owner_id ?? raw.owner;
     const ownerId = object(sourceOwner) ? sourceOwner.id : sourceOwner;
-    return { items: directoryItems(id, page.rows), before: page.before, tip: page.tip, owner: chatId(ownerId) ? ownerId : owner };
+    return { items: directoryItems(id, page.rows, publicMessageIds), publicMessageIds,
+      before: page.before, tip: page.tip, owner: chatId(ownerId) ? ownerId : owner };
   }, scope);
 }
 

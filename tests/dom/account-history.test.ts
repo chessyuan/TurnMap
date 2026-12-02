@@ -1,6 +1,6 @@
 import type { Window as TestWindow } from 'happy-dom';
 import { afterEach, expect, it, vi } from 'vitest';
-import { createAccountHistory, parseHistoryTranscript } from '../../src/content/adapters/chatgpt/account-history';
+import { createAccountHistory, parseHistoryTranscript, readDirectoryPage } from '../../src/content/adapters/chatgpt/account-history';
 import { controller, value } from './fixture';
 
 function message(id: string, role: string, body: string, overrides: Record<string, unknown> = {}) {
@@ -350,6 +350,19 @@ function historyPage(messages: ReturnType<typeof message>[], older: string | nul
     page_info: { has_previous_page: older !== null, has_next_page: newer, start_cursor: older } };
 }
 const last = message('last', 'assistant', 'Final');
+
+it.each(['modern', 'legacy'] as const)('includes verified public identities without previews on the %s directory path', async kind => {
+  const rows = [q, message('card', 'assistant', '', { content: { content_type: 'new_public_card', data: {} } }),
+    message('waiting', 'assistant', '', { status: 'in_progress' }), message('note', 'assistant', '公开进度', { channel: 'commentary' }),
+    message('sys', 'system', ''), message('tool', 'tool', 'tool output'), message('analysis', 'assistant', '', { channel: 'analysis' }),
+    message('hidden', 'assistant', 'hidden', { metadata: { is_visually_hidden_from_conversation: true } }), last];
+  const graph = tree(...rows);
+  graph.mapping.sibling = { id: 'sibling', parent: q.id, message: message('sibling', 'assistant', '另一版本') };
+  localServer(() => json(kind === 'modern' ? historyPage(rows, null, false) : graph));
+  const page = value(await readDirectoryPage('example', null, 15, null, controller().signal));
+  expect(page.publicMessageIds).toEqual(['q', 'card', 'waiting', 'note', 'last']);
+  expect(page.items.map(row => row.messageId)).toEqual(['q','note','last']);
+});
 
 it('loads every page of a truncated conversation and verifies the tip before returning the combined branch', async () => {
   const requests = localServer(url => {

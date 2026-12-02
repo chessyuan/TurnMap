@@ -107,11 +107,15 @@ function visibleMessage(message: unknown) {
 }
 
 /** Directory entries retain only public previews, including during an unfinished assistant turn. */
-export function directoryItems(conversationId: string, records: readonly unknown[]): NavigationItem[] {
+export function directoryItems(conversationId: string, records: readonly unknown[], publicMessageIds?: string[]): NavigationItem[] {
   const items: NavigationItem[] = [];
+  const seen = new Set<string>();
   for (const record of records) {
     const message = visibleMessage(record);
     if (!message) continue;
+    if (seen.has(message.id)) return incomplete();
+    seen.add(message.id);
+    publicMessageIds?.push(message.id);
     let preview: string;
     try { preview = messagePreview(bodyText(message.content, message.details.attachments).text); }
     catch (error) {

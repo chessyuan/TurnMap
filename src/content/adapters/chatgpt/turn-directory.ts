@@ -3,6 +3,8 @@ import { messagePreview } from '../../../shared/indexing/text';
 
 export interface DirectoryPage {
   items: readonly NavigationItem[];
+  /** All verified public IDs on this page, also when the optional text preview is unavailable. */
+  readonly publicMessageIds?: readonly string[];
   before: string | null;
   tip: string | null;
   owner: string | null;
