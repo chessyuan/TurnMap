@@ -55,6 +55,8 @@ export class ConversationDirectory implements TurnDirectory {
   private lastObservation = -Infinity;
   private lastWindow: readonly NavigationItem[] = [];
   private activeSuffix: Set<string> | undefined;
+  private pendingCheck: string | undefined;
+  private verifiedOrder: Map<string, number> | undefined;
   private retired = new Set<string>();
   private verifyPage = false;
   private started = false;
@@ -77,10 +79,10 @@ export class ConversationDirectory implements TurnDirectory {
 
   /** Use confirmed branch order, while retaining edits and new messages observed by the page. */
   messagesWith(local: readonly NavigationItem[]): readonly NavigationItem[] {
-    if (!this.items.length) return this.activeSuffix ? [] : local;
+    if (!this.items.length) return this.activeSuffix || this.pendingCheck ? [] : local;
     const byId = new Map(local.map(item => [item.messageId, item]));
     const result = this.items.map(item => byId.get(item.messageId) ?? item);
-    if (this.activeSuffix) return result;
+    if (this.activeSuffix || this.pendingCheck) return result;
     const newestId = this.items.at(-1)!.messageId;
     let last = local.findIndex(item => item.messageId === newestId);
     if (last < 0) {
@@ -100,6 +102,23 @@ export class ConversationDirectory implements TurnDirectory {
       snapshot.messages.some(row => row.conversationId !== this.id)) return;
     this.lastObservation = snapshot.observedAt;
     if (!snapshot.messages.length) return;
+    if (snapshot.branchCheck && !snapshot.branchSwitch) {
+      this.pendingCheck = snapshot.branchCheck.previousMessageId;
+      this.cancelReads();
+      this.notify();
+      return;
+    }
+    if (this.pendingCheck && !snapshot.branchSwitch) {
+      const current = this.messages.length ? this.messages : this.lastWindow;
+      const order = new Map(current.map((row, index) => [row.messageId, index]));
+      let prior = -1;
+      if (!snapshot.messages.some(row => row.messageId === this.pendingCheck) || !snapshot.messages.every(row => {
+        const index = order.get(row.messageId);
+        if (index === undefined || index <= prior) return false;
+        prior = index; return true;
+      })) return;
+      this.pendingCheck = undefined;
+    }
     let activity = snapshot.messages.some(row => row.state === 'final' && this.streaming.has(row.messageId));
     this.streaming = new Set(snapshot.messages.filter(row => row.state === 'streaming').map(row => row.messageId));
     const rows: NavigationItem[] = snapshot.messages.map(row => ({ conversationId: this.id, messageId: row.messageId,
@@ -112,26 +131,43 @@ export class ConversationDirectory implements TurnDirectory {
       const old = prior.findIndex(row => row.messageId === fork.previousMessageId);
       const previous = prior.findIndex(row => row.messageId === fork.predecessorId);
       const cut = fork.predecessorId === null ? 0 : old >= 0 ? old : previous >= 0 ? previous + 1 : -1;
-      const knownPrefix = cut < 0 ? [] : prior.slice(0, cut);
-      const visiblePrefix = rows.slice(0, pivot);
-      const prefix = joinWindows(knownPrefix, visiblePrefix) ?? (knownPrefix.length ? knownPrefix : visiblePrefix);
-      const suffix = rows.slice(pivot);
-      // Only retain stable IDs for a previously visited sibling. Its old previews never become current by themselves.
-      this.alternatives.set(fork.previousMessageId, old >= 0 ? prior.slice(old).map(row => row.messageId) : []);
-      this.returning = this.alternatives.get(fork.nextMessageId);
-      this.retired = new Set([fork.previousMessageId, ...(cut >= 0 ? prior.slice(cut).map(row => row.messageId) : [])]);
-      for (const row of rows) this.retired.delete(row.messageId);
-      this.activeSuffix = new Set(suffix.map(row => row.messageId));
-      this.request?.abort();
-      this.request = undefined;
-      this.loading = false;
+      let current: NavigationItem[];
+      if (fork.verifiedPath !== undefined) {
+        const order = new Map(fork.verifiedPath.map((id, index) => [id, index]));
+        let last = -1;
+        if (order.size !== fork.verifiedPath.length || order.has(fork.previousMessageId) || !rows.every(row => {
+          const index = order.get(row.messageId);
+          if (index === undefined || index <= last) return false;
+          last = index; return true;
+        })) return;
+        this.verifiedOrder = order;
+        current = this.projectKnown([...prior, ...this.lastWindow, ...rows], order);
+        this.retired = new Set(prior.filter(row => !order.has(row.messageId)).map(row => row.messageId));
+        this.retired.add(fork.previousMessageId);
+        this.activeSuffix = new Set(fork.verifiedPath.slice(order.get(fork.nextMessageId)!));
+        this.returning = undefined;
+      } else {
+        this.verifiedOrder = undefined;
+        const knownPrefix = cut < 0 ? [] : prior.slice(0, cut);
+        const visiblePrefix = rows.slice(0, pivot);
+        const prefix = joinWindows(knownPrefix, visiblePrefix) ?? (knownPrefix.length ? knownPrefix : visiblePrefix);
+        const suffix = rows.slice(pivot);
+        current = [...prefix, ...suffix];
+        // Cache previously confirmed sibling IDs only. A repair witness may be a distant descendant.
+        this.alternatives.set(fork.previousMessageId, old >= 0 ? prior.slice(old).map(row => row.messageId) : []);
+        this.returning = this.alternatives.get(fork.nextMessageId);
+        this.retired = new Set([fork.previousMessageId, ...(cut >= 0 ? prior.slice(cut).map(row => row.messageId) : [])]);
+        for (const row of rows) this.retired.delete(row.messageId);
+        this.activeSuffix = new Set(suffix.map(row => row.messageId));
+      }
+      this.pendingCheck = undefined;
+      this.cancelReads();
       this.error = null;
-      this.clearTimer();
-      this.waitingForHead = this.checkedOnActivity = false;
+      this.checkedOnActivity = false;
       this.delayedReads = 0;
       this.resetCursor();
       this.goal = Math.max(this.items.filter(row => row.role === 'user').length, this.batchSize);
-      this.replace([...prefix, ...suffix]);
+      this.replace(current);
       this.publish();
       this.notify();
       if (this.started) void this.fill(true);
@@ -143,7 +179,10 @@ export class ConversationDirectory implements TurnDirectory {
       if (appended.length) {
         const known = new Set(this.messages.map(row => row.messageId));
         if (appended.every(row => !known.has(row.messageId))) {
-          for (const row of appended) this.activeSuffix?.add(row.messageId);
+          for (const row of appended) {
+            this.activeSuffix?.add(row.messageId);
+            if (this.verifiedOrder && !this.verifiedOrder.has(row.messageId)) this.verifiedOrder.set(row.messageId, this.verifiedOrder.size);
+          }
           this.replace([...this.messages, ...appended]);
           // New turns do not close previously opened turns.
           const users = appended.filter(row => row.role === 'user').length;
@@ -195,6 +234,23 @@ export class ConversationDirectory implements TurnDirectory {
     this.timer = undefined;
   }
 
+  private cancelReads() {
+    this.request?.abort();
+    this.request = undefined;
+    this.loading = this.waitingForHead = false;
+    this.clearTimer();
+  }
+
+  private projectKnown(rows: readonly NavigationItem[], path: ReadonlyMap<string, number>) {
+    const byId = new Map(rows.map(row => [row.messageId, row]));
+    const ordered: NavigationItem[] = [];
+    for (const id of path.keys()) {
+      const item = byId.get(id);
+      if (item) ordered.push(item);
+    }
+    return ordered;
+  }
+
   private resetCursor() {
     this.restart = false;
     this.next = undefined;
@@ -222,7 +278,7 @@ export class ConversationDirectory implements TurnDirectory {
   }
 
   loadMore() {
-    if (this.loading || this.life.aborted || !this.hasMore) return;
+    if (this.pendingCheck || this.loading || this.life.aborted || !this.hasMore) return;
     this.clearTimer();
     this.started = true;
     if (!this.error && !this.verifyPage) this.goal = Math.min(this.goal, this.turns.length) + this.batchSize;
@@ -262,7 +318,7 @@ export class ConversationDirectory implements TurnDirectory {
         const { items, before, tip, owner } = page.value;
         const sameBranch = !(before && this.used.has(before) || this.tip && tip && this.tip !== tip ||
           this.owner && owner && this.owner !== owner);
-        const accepted = sameBranch ? this.accept(items, before) : false;
+        const accepted = sameBranch ? this.accept(items, before, page.value.publicMessageIds) : false;
         if (!accepted) {
           if (this.verifyPage && sameBranch) {
             if (!automatic) this.error = '已显示当前分支，账号目录尚未同步，可稍后加载。';
@@ -289,6 +345,7 @@ export class ConversationDirectory implements TurnDirectory {
         this.waitingForHead = false;
         this.clearTimer();
         this.verifyPage = false;
+        this.verifiedOrder = undefined;
         emptyPages = this.turns.length === count ? emptyPages + 1 : 0;
         if (this.turns.length > count && this.turns.length < this.goal && before !== null) {
           this.publish();
@@ -308,9 +365,21 @@ export class ConversationDirectory implements TurnDirectory {
     }
   }
 
-  private accept(page: readonly NavigationItem[], before: string | null) {
+  private accept(page: readonly NavigationItem[], before: string | null, publicIds?: readonly string[]) {
     const ids = new Set(page.map(item => item.messageId));
     if (ids.size !== page.length || page.some(item => item.conversationId !== this.id || this.retired.has(item.messageId))) return false;
+    if (this.verifiedOrder) {
+      const keys = publicIds ?? [...ids];
+      let previous = -1;
+      for (const id of keys) {
+        const index = this.verifiedOrder.get(id);
+        if (index === undefined || index <= previous) return false;
+        previous = index;
+      }
+      if (!keys.some(id => this.activeSuffix?.has(id))) return false;
+      this.replace(this.projectKnown([...page, ...this.messages], this.verifiedOrder));
+      return true;
+    }
     if (this.verifyPage) {
       const collected = prependPage(this.unverified, page);
       if (!collected) return false;

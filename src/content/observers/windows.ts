@@ -34,12 +34,13 @@ class WindowTracker {
     if (!rows.length && this.seen.size && this.previous?.metadata.title === metadata.title) return true;
     const historyStartReached = atStart(root, rows[0], visible);
     const branchSwitch = this.branches.inspect(rows, historyStartReached, root);
+    const branchCheck = this.branches.branchCheck;
     if (branchSwitch) {
       this.seen.clear();
       this.positions = new WeakMap();
     }
     let placement: Placement = { kind: 'overlap' };
-    if (rows.length && this.seen.size && !rows.some((row) => this.seen.has(row.message.messageId))) {
+    if (!branchCheck && rows.length && this.seen.size && !rows.some((row) => this.seen.has(row.message.messageId))) {
       const anchor = this.anchor(rows, records);
       if (!anchor) return this.branches.awaitingTarget;
       placement = anchor;
@@ -47,9 +48,9 @@ class WindowTracker {
     this.previousRows = rows;
     const snapshot = {
       metadata, observedAt: this.previous?.observedAt ?? 0, messages: rows.map((row) => row.message),
-      placement, historyStartReached, ...(branchSwitch ? { branchSwitch } : {}),
+      placement, historyStartReached, ...(branchSwitch ? { branchSwitch } : {}), ...(branchCheck ? { branchCheck } : {}),
     };
-    if (this.previous && sameWindow(this.previous, snapshot)) return true;
+    if (!branchCheck && !branchSwitch && this.previous && sameWindow(this.previous, snapshot)) return true;
     snapshot.observedAt = this.timestamp();
     for (const row of rows) {
       this.seen.add(row.message.messageId);

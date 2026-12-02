@@ -150,10 +150,10 @@ it('identifies a native answer version without ARIA positions or a preceding but
 
 it('scopes the localized version control to the question on which the site displayed it', async () => {
   const [q, a] = separate('q', 'a');
-  thread().append(q!, a!);
+  thread().append(...separate('earlier', 'earlier-a'), q!, a!);
   const stream = observe(); await stream.next();
   const button = document.createElement('button'); button.setAttribute('aria-label', '上一个回复'); q!.append(button); button.click();
-  thread().replaceChildren(...separate('q-alt', 'a-alt'));
+  thread().replaceChildren(...separate('earlier', 'earlier-a'), ...separate('q-alt', 'a-alt'));
   expect((await stream.next()).branchSwitch).toMatchObject({ previousMessageId: 'q', nextMessageId: 'q-alt' });
 });
 
@@ -195,4 +195,22 @@ it('restores a known native version when virtualization removes the preceding tu
   // The new first mounted row has no preceding sibling. The old action's mounted parent and neighbor both detach.
   thread().replaceChildren(virtualRound('old', '1 / 2'), virtualRound('tail1'), virtualRound('tail2'));
   expect((await stream.next()).branchSwitch).toEqual({ previousMessageId: 'edit1', nextMessageId: 'old' });
+});
+
+it.each([true, false])('requests site verification once for an unseen version when the first physical slot is reused (%s)', async firstMounted => {
+  const edited = virtualRound('already-edited', '2 / 2');
+  if (!firstMounted) thread().append(virtualRound('previous-edge'));
+  thread().append(edited, virtualRound('edit-followup'));
+  const stream = observe(); await stream.next();
+  edited.querySelector<HTMLButtonElement>('[aria-label="Previous version"]')!.click();
+  const alternative = virtualRound('newly-mounted', '1 / 2');
+  // Two possible controls with identical version counts. Neither new identity is known to be the sibling.
+  thread().replaceChildren(alternative, virtualRound('other-edited-turn', '1 / 2'));
+  const checked = await stream.next();
+  expect(checked.branchSwitch).toBeUndefined();
+  expect(checked.branchCheck).toEqual({ previousMessageId: 'already-edited' });
+  alternative.querySelector('[data-response-body]')!.textContent = '新的输出';
+  const later = await stream.next();
+  expect(later.branchCheck).toBeUndefined();
+  expect(later.branchSwitch).toBeUndefined();
 });

@@ -22,6 +22,7 @@ interface Intent {
   previousIds: Set<string>;
   mounts: { parent: Element; before: Element | null }[];
   version: boolean;
+  checked?: boolean;
   editing: boolean;
   expires: number;
 }
@@ -48,6 +49,7 @@ export class BranchTracker {
   private first: Slot | undefined;
   private intent?: Intent;
   private answers = new Map<string, AnswerSlot>();
+  branchCheck?: NonNullable<ConversationSnapshot['branchCheck']>;
 
   listen(doc: Document) {
     const clear = () => { delete this.intent; };
@@ -125,6 +127,7 @@ export class BranchTracker {
   }
 
   inspect(rendered: RenderedMessage[], atStart: boolean, root: Element): Switch | undefined {
+    delete this.branchCheck;
     const rows: Slot[] = rendered.map(row => {
       const shell = row.element.closest(shellSelector) ?? row.element;
       return { id: row.message.messageId, role: row.message.role, node: row.element, shell, position: row.position };
@@ -178,7 +181,10 @@ export class BranchTracker {
       const options = rows.filter(row => row.role === target.role && !intent.previousIds.has(row.id));
       const anchored = options.filter(row => target.previousVisible && row.previousVisible === target.previousVisible);
       const siblings = intent.version ? options.filter(row => families.get(target.id)?.has(row.id)) : [];
-      const candidates = siblings.length ? siblings : anchored.length ? anchored : options.filter(row => this.inTargetShell(intent, row.shell));
+      // Virtualizers reuse first/last mounting slots when a longer version scrolls into view.
+      // That position alone cannot identify the previously unseen sibling of a version-control target.
+      const candidates = siblings.length ? siblings : anchored.length || intent.version ? anchored :
+        options.filter(row => this.inTargetShell(intent, row.shell));
       if (candidates.length === 1) {
         const next = candidates[0]!;
         declare(target.id, next, next.predecessor === target.predecessor ? target.predecessor : undefined);
@@ -212,6 +218,11 @@ export class BranchTracker {
     if (change) {
       if (this.intent && !visible.has(this.intent.target.id)) delete this.intent;
       this.answers.clear();
+    } else if (this.awaitingTarget && intent?.version && !intent.checked && !visible.has(intent.target.id) &&
+      rows.some(row => row.role === intent.target.role && !intent.previousIds.has(row.id))) {
+      // A version counter can recur on multiple questions. An unanchored click can request a site check only.
+      this.branchCheck = { previousMessageId: intent.target.id };
+      intent.checked = true;
     }
     if (atStart) this.first = rows[0];
     for (const [q, a] of answers) this.answers.set(q, a);

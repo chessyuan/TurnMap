@@ -5,9 +5,10 @@ type Start<T> = (emit: (value: T) => void, fail: (error: TurnMapError) => void) 
 /** Keep distinct windows during consumer backpressure. return() also releases a pending next(). */
 export function snapshotStream(start: Start<ConversationSnapshot>): AsyncIterable<Result<ConversationSnapshot>> {
   return resultStream(start, (last, next) => {
-    if (next.branchSwitch || next.messages.length !== last.messages.length || next.historyStartReached !== last.historyStartReached
+    if (next.branchSwitch || next.branchCheck || next.messages.length !== last.messages.length || next.historyStartReached !== last.historyStartReached
       || !next.messages.every((m, i) => m.messageId === last.messages[i]!.messageId)) return undefined;
-    return { ...next, placement: last.placement, ...(last.branchSwitch ? { branchSwitch: last.branchSwitch } : {}) };
+    return { ...next, placement: last.placement, ...(last.branchSwitch ? { branchSwitch: last.branchSwitch } : {}),
+      ...(last.branchCheck ? { branchCheck: last.branchCheck } : {}) };
   });
 }
 

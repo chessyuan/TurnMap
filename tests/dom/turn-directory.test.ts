@@ -18,6 +18,26 @@ function view(order: NavigationItem[], stamp: number, branchSwitch?: Conversatio
     placement: { kind: 'overlap' }, historyStartReached: false, ...(branchSwitch ? { branchSwitch } : {}) };
 }
 
+it('holds a branch check apart from the local tail until the complete public path confirms the mounted descendants', async () => {
+  const old = [item(1), item(99), item(2), item(98), item(3)];
+  const observed = [item(8), item(10)], active = [item(1), item(2), item(8), item(9), item(10)];
+  let server = old;
+  const d = new ConversationDirectory('c', 8, new AbortController().signal, async () => ok(server, null));
+  d.start(); await settle(d);
+  d.observeSnapshot({ ...view([item(3), ...observed], 1), branchCheck: { previousMessageId: 'user99' } });
+  d.observeSnapshot(view([item(3), ...observed, item(11)], 2));
+  expect(ids(d)).toEqual(old.map(x => x.messageId));
+  expect(d.messagesWith([...old, ...observed, item(11)]).map(x => x.messageId)).toEqual(old.map(x => x.messageId));
+  server = active;
+  const verifiedPath = active.map(x => x.messageId);
+  d.observeSnapshot(view(observed, 3, { previousMessageId: 'user98', nextMessageId: 'user10', verifiedPath }));
+  // The mounted witness comes after the actual fork. The old cached prefix contains user99 outside the verified path.
+  expect(ids(d)).toEqual(['user1','user2','user8','user10']);
+  await settle(d);
+  expect(ids(d)).toEqual(verifiedPath);
+  expect(d.has('user99')).toBe(false);
+});
+
 it('cuts the old directory at the selected sibling, ignores the old cursor response and follows consecutive new turns', async () => {
   const older = [item(1), item(1, 'assistant')], old = [item(2), item(2, 'assistant'), item(3), item(3, 'assistant')];
   const fresh = [item(20), item(20, 'assistant')], append = [item(21), item(21, 'assistant')];
