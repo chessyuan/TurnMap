@@ -1,7 +1,7 @@
 import type { ConversationSnapshot, MessageHeading } from '../../shared';
 import { titleKeys } from '../../shared/indexing/text';
 import { outcome, touch } from './connection';
-import { emptyCounts, summary, type ConversationRow, type Counts, type StoredMessage } from './records';
+import { allIndexesClearedAt, emptyCounts, summary, type ConversationRow, type Counts, type StoredMessage } from './records';
 import { DataError, get, requireFound, requireInput, validId } from './transaction';
 
 const conflict = () => new DataError('ORDER_CONFLICT', 'The observed window cannot be placed reliably.');
@@ -67,9 +67,15 @@ export async function ingest(tx: IDBTransaction, snapshot: ConversationSnapshot)
     unique.add(m.messageId);
   }
   const previous = await get<ConversationRow>(tx, 'conversations', id);
+  const clearedAt = previous ? previous.clearedAt : await get<number>(tx, 'profileSettings', allIndexesClearedAt);
+  if (clearedAt !== undefined && observedAt <= clearedAt) {
+    if (previous) return outcome(summary(previous));
+    throw new DataError('ORDER_CONFLICT', 'The captured window predates the last index clear.');
+  }
   const row: ConversationRow = previous ?? { conversationId: id, title: metadata.title, url: metadata.url,
     titleObservedAt: metadata.title === null ? -1 : observedAt, urlObservedAt: observedAt, epoch: crypto.randomUUID(),
-    revision: 0, historyStartReached: false, messageIds: [], topicOrder: [], titleKeys: titleKeys(id, metadata.title) };
+    revision: 0, historyStartReached: false, messageIds: [], topicOrder: [], titleKeys: titleKeys(id, metadata.title),
+    ...(clearedAt === undefined ? {} : { clearedAt }) };
   const counts = previous ? requireFound(await get<Counts>(tx, 'indexMetadata', id)) : emptyCounts(id);
   let changed = !previous, countsChanged = !previous;
   const confirmed = row.authoritative && row.authoritative.at >= observedAt ? new Set(row.authoritative.ids) : undefined;
@@ -112,9 +118,10 @@ export async function ingest(tx: IDBTransaction, snapshot: ConversationSnapshot)
   const start = historyStartReached && (visible.length > 0 || (!snapshot.messages.length && !row.messageIds.length));
   if (start && !row.historyStartReached) { row.historyStartReached = true; changed = true; }
   const newerTitle = metadata.title !== null && (observedAt > row.titleObservedAt || row.title === null);
-  if (newerTitle && row.title !== metadata.title) {
-    Object.assign(row, { title: metadata.title, titleKeys: titleKeys(id, metadata.title) });
-    changed = true;
+  if (newerTitle && (row.title !== metadata.title || !row.titleKeys.length)) {
+    const keys = titleKeys(id, metadata.title);
+    changed ||= row.title !== metadata.title || keys.length > 0;
+    Object.assign(row, { title: metadata.title, titleKeys: keys });
   }
   const advanceTitle = newerTitle && observedAt > row.titleObservedAt;
   if (advanceTitle) row.titleObservedAt = observedAt;

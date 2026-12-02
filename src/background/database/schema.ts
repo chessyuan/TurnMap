@@ -2,27 +2,15 @@ import type { Result } from '../../shared';
 import { DATABASE_NAME } from '../../data/database';
 import { titleKeys } from '../../shared/indexing/text';
 import { emptyCounts, type ConversationRow } from './records';
-import { DataError, failure, request, validId } from './transaction';
+import { DataError, failure, request, validId, visit } from './transaction';
 
-export const DATA_VERSION = 3;
+export const DATA_VERSION = 4;
 export const stores = ['conversations', 'messages', 'bookmarks', 'headingBookmarks', 'topicGroups', 'promptTemplates',
-  'indexMetadata', 'searchDocuments', 'tombstones', 'observations', 'conversationTemplates'];
-
-function visit(store: IDBObjectStore, callback: (cursor: IDBCursorWithValue) => void): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const cursorRequest = store.openCursor();
-    cursorRequest.onerror = () => reject(cursorRequest.error);
-    cursorRequest.onsuccess = () => {
-      const cursor = cursorRequest.result;
-      if (!cursor) { resolve(); return; }
-      try { callback(cursor); cursor.continue(); } catch (error) { reject(error); }
-    };
-  });
-}
+  'indexMetadata', 'searchDocuments', 'tombstones', 'observations', 'conversationTemplates', 'profileSettings'];
 
 async function migrateV1(tx: IDBTransaction) {
   const ids = new Map<string, string[]>();
-  await visit(tx.objectStore('messages'), (cursor) => {
+  await visit(tx.objectStore('messages').openCursor(), (cursor) => {
     const row = cursor.value;
     if (!validId(row.conversationId) || !validId(row.messageId) || typeof row.text !== 'string' ||
       (row.role !== 'user' && row.role !== 'assistant')) throw new Error('Invalid legacy message');
@@ -51,9 +39,9 @@ async function migrateV1(tx: IDBTransaction) {
     tx.objectStore('indexMetadata').put({ ...emptyCounts(id), pending: actual.length });
     ids.delete(id);
   };
-  await visit(conversations, (cursor) => adopt(cursor.value));
+  await visit(conversations.openCursor(), (cursor) => adopt(cursor.value));
   for (const id of ids.keys()) adopt({ conversationId: id });
-  await visit(tx.objectStore('promptTemplates'), (cursor) => {
+  await visit(tx.objectStore('promptTemplates').openCursor(), (cursor) => {
     if (validId(cursor.value.conversationId)) {
       tx.objectStore('conversationTemplates').put(cursor.value);
       cursor.delete();
@@ -95,6 +83,7 @@ export async function openDatabase(factory?: Pick<IDBFactory, 'open'>): Promise<
       if (oldVersion < 3) {
         db.createObjectStore('headingBookmarks', { keyPath: ['conversationId', 'messageId', 'headingId'] });
       }
+      if (oldVersion < 4) db.createObjectStore('profileSettings');
       if (oldVersion === 1) void migrateV1(tx).catch(() => { try { tx.abort(); } catch { /* already rolled back */ } });
     };
     const connection = request(opening).then((db) => {

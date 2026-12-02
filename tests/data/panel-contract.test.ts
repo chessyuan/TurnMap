@@ -1,6 +1,7 @@
 import { IDBFactory } from 'fake-indexeddb';
 import { expect, it } from 'vitest';
 import type { BookmarkUpdate } from '../../src/shared';
+import { DATA_VERSION } from '../../src/background/database';
 import { message, setup, snapshot, value } from './helpers';
 import { seedLegacyV2 } from './legacy-v2';
 
@@ -14,7 +15,7 @@ it('upgrades a populated v2 in place with the same message key, revision, postin
   await seedLegacyV2(factory, 'turnmap');
   const { db, service } = await setup(factory);
   const tx = db.transaction(['bookmarks', 'headingBookmarks']);
-  expect(db.version).toBe(3);
+  expect(db.version).toBe(DATA_VERSION);
   expect(tx.objectStore('bookmarks').keyPath).toEqual(['conversationId', 'messageId']);
   expect(tx.objectStore('headingBookmarks').keyPath).toEqual(['conversationId', 'messageId', 'headingId']);
   const old = value(await service.getIndex('legacy'))!;

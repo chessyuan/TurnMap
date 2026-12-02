@@ -1,6 +1,7 @@
 import { createDataService, openDatabase } from '../../src/background/database';
 import type { ConversationMessage, ConversationSnapshot, Result } from '../../src/shared';
 import { seedLegacyV2 } from './legacy-v2';
+import { seedLegacyV3 } from './legacy-v3';
 
 function unwrap<T>(r: Result<T>) {
   if (!r.ok) throw new Error(r.error.code);
@@ -10,6 +11,47 @@ function unwrap<T>(r: Result<T>) {
 async function deleteFixture(name: string) {
   const remove = indexedDB.deleteDatabase(name);
   await new Promise<void>((resolve, reject) => { remove.onsuccess = () => resolve(); remove.onerror = () => reject(remove.error); });
+}
+
+export async function runNativeFeatureChecks() {
+  const name = 'turnmap-feature-qa-' + crypto.randomUUID();
+  const open = async () => createDataService(unwrap(await openDatabase({ open: (_, version) => indexedDB.open(name, version) })));
+  const ctrl = new AbortController();
+  let writer: Awaited<ReturnType<typeof open>> | undefined;
+  let reader: typeof writer;
+  try {
+    await seedLegacyV3(indexedDB, name);
+    writer = await open();
+    reader = await open();
+    const before = unwrap(await reader.getIndex('legacy'));
+    const settings = reader.watchSettings(ctrl.signal);
+    let published;
+    try {
+      await settings.next();
+      const waiting = settings.next();
+      unwrap(await writer.updateSettings({ theme: 'dark', side: 'left' }));
+      published = (await waiting).value;
+    } finally { await settings.return(undefined); }
+    const old = unwrap(await reader.listProfileTemplates())[0]!;
+    unwrap(await writer.saveProfileTemplate({ ...old, category: '工作', body: '新的正文', expectedUpdatedAt: old.updatedAt }));
+    unwrap(await writer.clearIndexes('legacy'));
+    const usage = unwrap(await reader.getDataUsage());
+    writer.close();
+    reader.close();
+    reader = await open();
+    const index = unwrap(await reader.getIndex('legacy'));
+    const reopenedSettings = unwrap(await reader.getSettings());
+    const prompts = unwrap(await reader.listProfileTemplates());
+    const scopedPrompts = unwrap(await reader.listTemplates('legacy'));
+    unwrap(await reader.clearBookmarks());
+    return { before, published, usage, index, reopenedSettings, prompts, scopedPrompts,
+      after: unwrap(await reader.getDataUsage()) };
+  } finally {
+    ctrl.abort();
+    writer?.close();
+    reader?.close();
+    await deleteFixture(name);
+  }
 }
 
 export async function runNativeChecks() {

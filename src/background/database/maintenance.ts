@@ -62,6 +62,7 @@ export function maintenance(io: Connection, analyze: typeof buildDocument) {
     io.write(id, signal, async (tx) => {
       requireInput(Array.isArray(ids) && ids.every(validId) && Number.isSafeInteger(asOf) && asOf >= 0, 'Invalid deletion evidence.');
       const row = await conversation(tx, id);
+      if (row.clearedAt !== undefined && asOf <= row.clearedAt) return outcome(0);
       const counts = requireFound(await get<Counts>(tx, 'indexMetadata', id));
       const input = new Set(ids);
       const prior = row.authoritative;

@@ -34,6 +34,17 @@ export function request<T>(operation: IDBRequest<T>): Promise<T> {
   });
 }
 
+export function visit<T extends IDBCursor>(opening: IDBRequest<T | null>, callback: (cursor: T) => void): Promise<void> {
+  return new Promise((resolve, reject) => {
+    opening.onerror = () => reject(opening.error);
+    opening.onsuccess = () => {
+      const cursor = opening.result;
+      if (!cursor) { resolve(); return; }
+      try { callback(cursor); cursor.continue(); } catch (error) { reject(error); }
+    };
+  });
+}
+
 export function get<T>(tx: IDBTransaction, store: string, key: IDBValidKey): Promise<T | undefined> {
   return request(tx.objectStore(store).get(key));
 }

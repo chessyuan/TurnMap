@@ -1,7 +1,7 @@
 import { IDBFactory, IDBObjectStore as FakeStore } from 'fake-indexeddb';
 import { describe, expect, it, vi } from 'vitest';
 import { openDatabase as legacyOpen } from '../../src/data/database';
-import { openDataService, openDatabase } from '../../src/background/database';
+import { DATA_VERSION, openDataService, openDatabase } from '../../src/background/database';
 import { buildDocument } from '../../src/shared/indexing/document';
 import { message, setup, snapshot, value } from './helpers';
 
@@ -84,7 +84,7 @@ describe('durable ingestion', () => {
     await new Promise<void>((resolve, reject) => { tx.oncomplete = () => resolve(); tx.onabort = () => reject(tx.error); });
     legacy.close();
     const { service, db } = await setup(factory);
-    expect(db.version).toBe(3);
+    expect(db.version).toBe(DATA_VERSION);
     expect(value(await service.getCoverage(id))).toMatchObject({ loadedCount: 2, pendingCount: 2, indexedCount: 0, history: 'start-reached' });
     expect(value(await service.getIndex(id))?.items.map((i) => i.messageId)).toEqual(['z', 'a']);
     expect(value(await service.getIndex(id))).toMatchObject({

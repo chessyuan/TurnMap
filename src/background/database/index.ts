@@ -1,9 +1,11 @@
-import type { ConversationIndex, ConversationSnapshot, MessagePageRequest, MessageRef, MessageRepository, Result, SearchService } from '../../shared';
+import type { ConversationIndex, ConversationSnapshot, FeatureDataService, MessagePageRequest, MessageRef, MessageRepository, Result } from '../../shared';
 import { buildDocument } from '../../shared/indexing/document';
 import { bookmarks, bookmarkStores, readBookmarks } from './bookmarks';
 import { Connection, conversation, pageCursor, pageOffset } from './connection';
 import { library, readTopics } from './library';
 import { maintenance } from './maintenance';
+import { dataManagement } from './management';
+import { profile } from './profile';
 import { publicMessage, summary, type ConversationRow, type StoredMessage } from './records';
 import { searches } from './search';
 import { openDatabase } from './schema';
@@ -40,39 +42,27 @@ export function createDataService(db: IDBDatabase, analyze = buildDocument) {
   };
 
   async function* watchIndex(id: string, signal: AbortSignal): AsyncGenerator<Result<ConversationIndex | null>> {
-    let dirty = true, wake: (() => void) | undefined;
-    const notify = () => { dirty = true; wake?.(); };
-    const cleanup = io.listen(id, notify);
-    signal.addEventListener('abort', notify);
     let last: number | null | undefined;
     let epoch: string | undefined;
-    try {
-      while (!signal.aborted && !io.closed) {
-        if (!dirty) await new Promise<void>((resolve) => { wake = resolve; });
-        wake = undefined;
-        if (signal.aborted || io.closed) break;
-        dirty = false;
-        const result = await projection(id, signal);
-        if (!result.ok) { yield result; return; }
-        const current = result.value?.index ?? null;
-        if (epoch && result.value && epoch !== result.value.epoch) {
-          last = null;
-          yield { ok: true, value: null };
-          if (signal.aborted || io.closed) break;
-        }
-        epoch = result.value?.epoch;
-        const revision = current?.revision ?? null;
-        if (revision !== last) { last = revision; yield { ok: true, value: current }; }
+    for await (const result of io.observe(id, signal, () => projection(id, signal))) {
+      if (!result.ok) { yield result; return; }
+      const current = result.value?.index ?? null;
+      if (epoch && result.value && epoch !== result.value.epoch) {
+        last = null;
+        yield { ok: true, value: null };
+        if (signal.aborted || io.closed) continue;
       }
-      yield { ok: false, error: signal.aborted ? failure(aborted()) : { code: 'UNAVAILABLE', message: 'Connection closed.' } };
-    } finally { cleanup(); signal.removeEventListener('abort', notify); }
+      epoch = result.value?.epoch;
+      const revision = current?.revision ?? null;
+      if (revision !== last) { last = revision; yield { ok: true, value: current }; }
+    }
   }
 
   const indexing = maintenance(io, analyze);
   const applySnapshot = (snapshot: ConversationSnapshot, signal?: AbortSignal) =>
     io.write(snapshot?.metadata?.conversationId, signal, (tx) => ingest(tx, snapshot));
   const service = {
-    ...bookmarks(io), ...library(io), ...indexing, ...searches(io), applySnapshot,
+    ...bookmarks(io), ...library(io), ...indexing, ...searches(io), ...profile(io), ...dataManagement(io), applySnapshot,
     async ingestAndIndex(snapshot: ConversationSnapshot, signal?: AbortSignal) {
       const applied = await applySnapshot(snapshot, signal);
       return applied.ok ? indexing.resumeIndex(applied.value.conversationId, signal) : applied;
@@ -97,7 +87,7 @@ export function createDataService(db: IDBDatabase, analyze = buildDocument) {
     }),
     close: () => io.close(),
   };
-  return service satisfies MessageRepository & SearchService;
+  return service satisfies MessageRepository & FeatureDataService;
 }
 
 /** Worker startup resumes durable pending work left by suspension or interruption. */

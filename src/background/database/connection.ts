@@ -1,7 +1,7 @@
 import type { Result } from '../../shared';
 import type { ConversationRow } from './records';
 import { stores } from './schema';
-import { DataError, get, requireFound, requireInput, transact, validId } from './transaction';
+import { aborted, DataError, failure, get, requireFound, requireInput, transact, validId } from './transaction';
 
 export const outcome = <T>(value: T, changed = false) => ({ value, changed });
 
@@ -37,7 +37,9 @@ export class Connection {
 
   constructor(readonly db: IDBDatabase) {
     this.channel = new BroadcastChannel('turnmap/revisions/' + db.name);
-    this.channel.onmessage = ({ data }) => { if (validId(data)) this.events.dispatchEvent(new Event('id/' + data)); };
+    this.channel.onmessage = ({ data }) => {
+      if (data === null || validId(data)) this.received(data);
+    };
     db.addEventListener('versionchange', () => this.close());
     db.addEventListener('close', () => this.close());
   }
@@ -46,27 +48,58 @@ export class Connection {
     return transact(this.db, scope, 'readonly', signal, work);
   }
 
-  async write<T>(id: string, signal: AbortSignal | undefined,
-    work: (tx: IDBTransaction) => Promise<{ value: T; changed: boolean }>): Promise<Result<T>> {
-    const result = await transact(this.db, stores, 'readwrite', signal, async (tx) => {
-      requireInput(validId(id), 'Invalid conversation ID.');
-      return work(tx);
-    });
-    if (!result.ok) return result;
-    if (result.value.changed && !this.closed) {
-      this.events.dispatchEvent(new Event('id/' + id));
-      this.channel.postMessage(id);
-    }
-    return { ok: true, value: result.value.value };
+  private received(key: string | null) {
+    this.events.dispatchEvent(new Event(key === null ? 'settings' : 'id/' + key));
   }
 
-  listen(id: string, notify: () => void) {
-    this.events.addEventListener('id/' + id, notify);
+  /** Queue notices in the transaction and publish each affected scope only after commit. */
+  async commit<T>(scope: string[], signal: AbortSignal | undefined,
+    work: (tx: IDBTransaction, changed: Set<string | null>) => Promise<T>): Promise<Result<T>> {
+    const changed = new Set<string | null>();
+    const result = await transact(this.db, scope, 'readwrite', signal, tx => work(tx, changed));
+    if (result.ok && !this.closed) {
+      for (const key of changed) {
+        this.received(key);
+        this.channel.postMessage(key);
+      }
+    }
+    return result;
+  }
+
+  write<T>(id: string, signal: AbortSignal | undefined,
+    work: (tx: IDBTransaction) => Promise<{ value: T; changed: boolean }>): Promise<Result<T>> {
+    return this.commit(stores, signal, async (tx, changed) => {
+      requireInput(validId(id), 'Invalid conversation ID.');
+      const result = await work(tx);
+      if (result.changed) changed.add(id);
+      return result.value;
+    });
+  }
+
+  async *observe<T>(key: string | null, signal: AbortSignal,
+    read: () => Promise<Result<T>>): AsyncGenerator<Result<T>> {
+    const event = key === null ? 'settings' : 'id/' + key;
+    let dirty = true, wake: (() => void) | undefined;
+    const notify = () => { dirty = true; wake?.(); };
+    this.events.addEventListener(event, notify);
     this.events.addEventListener('close', notify);
-    return () => {
-      this.events.removeEventListener('id/' + id, notify);
+    signal.addEventListener('abort', notify);
+    try {
+      while (!signal.aborted && !this.closed) {
+        if (!dirty) await new Promise<void>(resolve => { wake = resolve; });
+        wake = undefined;
+        if (signal.aborted || this.closed) break;
+        dirty = false;
+        const result = await read();
+        yield result;
+        if (!result.ok) return;
+      }
+      yield { ok: false, error: signal.aborted ? failure(aborted()) : { code: 'UNAVAILABLE', message: 'Connection closed.' } };
+    } finally {
+      this.events.removeEventListener(event, notify);
       this.events.removeEventListener('close', notify);
-    };
+      signal.removeEventListener('abort', notify);
+    }
   }
 
   close() {

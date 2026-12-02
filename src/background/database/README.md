@@ -1,6 +1,6 @@
 # Worker 数据服务
 
-在扩展 Service Worker 中从本目录的 `index.ts` 导入 `openDataService`。它打开 `turnmap` v3，升级 v1 或 v2 数据库，并按批恢复上次中断的 pending 工作。取得的实例实现 MessageRepository 和 SearchService，包括 v1.1 的收藏与主题操作。调用返回项目的 `Result`，订阅使用异步迭代器。实例结束时调用 `close()`。
+扩展 Service Worker 和设置页从本目录的 `index.ts` 导入 `openDataService`，打开扩展来源的 `turnmap` v4 并按批恢复待索引消息。服务实现 MessageRepository、SearchService 和 FeatureDataService。调用返回项目的 `Result`，订阅使用异步迭代器。实例结束时调用 `close()`。
 
 ```ts
 const opened = await openDataService(signal);
@@ -15,7 +15,7 @@ return data.searchFullText(
 );
 ```
 
-**集成位置。** 基线 Worker 的健康检查显式请求 v1。主控接线时需要同步切换健康检查与数据请求到本模块的 opener。对已升级的库请求旧版本会产生 VersionError。在内容脚本使用扩展的消息桥传送可序列化结果，数据库连接和 AbortSignal 留在 Worker 内。多个标签页的写入由 IDB 事务串行协调，索引订阅在提交后接收通知。
+内容脚本通过扩展的消息桥传送可序列化结果，数据库连接由各扩展上下文持有。多个连接的写入由 IndexedDB 事务协调，订阅在提交后接收通知。
 
 ## 索引与持久化
 
@@ -33,6 +33,19 @@ return data.searchFullText(
 v2 沿用 v1 的消息及收藏复合主键。迁移在 versionchange 事务中保留内容和已有消息顺序。若旧记录完全缺少顺序资料，其余消息以旧主键遍历次序追加，无法从这些记录恢复原页面顺序。倒排记录在恢复任务中按批重建。v1 个人模板保留在 profile 范围，含明确会话归属的模板迁入复合主键存储区。
 
 从 v2 升到 v3 时只新增 `headingBookmarks` 存储区，主键为 `[conversationId, messageId, headingId]`。整条消息收藏继续用原 `bookmarks` 存储区与两段主键。已提交的修订、搜索记录和待索引队列沿用原数据。
+
+v4 在原库增加 `profileSettings` 存储区，保存偏好、个人提示词的更新时间和全部索引的清理时间。个人提示词继续使用原 `promptTemplates`。旧模板缺少分类时按未分类展示。
+
+## 设置、个人提示词与数据管理
+
+| 方法 | 数据范围与行为 |
+| --- | --- |
+| `getSettings`、`updateSettings`、`resetSettings`、`watchSettings` | 同一 profile 的设置。部分更新在事务内合并，由统一契约校验。订阅先交付当前设置，再交付提交后的变化。重置恢复默认设置。 |
+| `listProfileTemplates`、`saveProfileTemplate`、`removeProfileTemplate` | MyPrompts 使用原个人提示词记录。创建传入空的预期更新时间，编辑和删除使用上次读取的更新时间。写入发生冲突时返回 ORDER_CONFLICT。 |
+| `listConversations`、`getCoverage` | 返回已记录的会话元数据、索引修订、generation、消息计数与开头证据。导出可据此检查分页间的一致性并注明数据完整性。 |
+| `clearIndexes(id)`、`clearIndexes(null)` | 分别清理本地一个会话或全部会话的正文、搜索与索引进度。保留会话元数据、收藏、主题成员、提示词与设置。过期分页需重新读取，清理前取得的旧消息窗口无法恢复已清内容。之后新观测的内容可重新收录。 |
+| `clearBookmarks` | 在同一事务内清理全部会话的消息与标题收藏及其备注、标签，向受影响的索引订阅交付变化。 |
+| `getDataUsage` | 统计本库中会话元数据、消息、收藏、个人提示词的实际记录数。字节用量和配额来自浏览器对当前扩展来源的估算。浏览器未提供某项时返回 null。 |
 
 ## 搜索
 
