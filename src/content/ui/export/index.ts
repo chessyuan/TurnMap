@@ -49,6 +49,7 @@ export function mountExport(container: HTMLElement, data: FeatureDataService, co
   let selectedId = '';
   let listedByAccount = false;
   let listedInFile = false;
+  let accountVersion = 0;
   let checkedLocal: string | undefined;
   let coverageVersion = 0;
   let localReady = false;
@@ -115,20 +116,24 @@ export function mountExport(container: HTMLElement, data: FeatureDataService, co
     exporting = undefined;
     report(status, '');
   }
-  function selectionChanged() {
-    if (mode.value === 'batch') { batch.render(); return; }
+  function selectionChanged(verifiedId?: string) {
+    if (accountVersion !== picker.accountVersion) {
+      accountVersion = picker.accountVersion;
+      if (exporting && kind.value === 'conversation' && source.value === 'account') stopDownload();
+    }
+    if (mode.value === 'batch') { batch.render(verifiedId); return; }
     const id = picker.select.value;
     const selected = picker.selected;
-    const hasAccount = !!selected?.account;
+    const hasAccount = !!(selected?.account || selected?.link);
     const hasFile = !!selected?.archive;
-    if (id !== selectedId || hasAccount !== listedByAccount || hasFile !== listedInFile) {
+    if (id !== selectedId || hasAccount !== listedByAccount || hasFile !== listedInFile || verifiedId === id) {
       const previousSource = source.value;
       const priorSource = id === selectedId && hasFile === listedInFile ? source.value : '';
       const choices: [string, string][] = [];
       if (hasFile) choices.push(['archive', '官方导出文件']);
       if (hasAccount || !hasFile) choices.push(['account', 'ChatGPT 账号']);
       options(source, choices);
-      source.value = choices.some(([key]) => key === priorSource) ? priorSource : choices[0]![0];
+      source.value = verifiedId === id ? 'account' : choices.some(([key]) => key === priorSource) ? priorSource : choices[0]![0];
       // Finishing account pagination may add a badge while a valid download is in progress.
       if (id !== selectedId || (kind.value === 'conversation' && previousSource !== source.value)) stopDownload();
       selectedId = id; listedByAccount = hasAccount; listedInFile = hasFile;
@@ -186,8 +191,7 @@ export function mountExport(container: HTMLElement, data: FeatureDataService, co
     } finally { if (exporting === ctrl) exporting = undefined; if (!signal.aborted) update(); }
 
     async function readFull(): Promise<Result<ExportDocument>> {
-      if (!data.history) return { ok: false, error: { code: 'UNAVAILABLE', message: '完整对话来源不可用。' } };
-      const transcript = await data.history.read(id, ctrl.signal, origin);
+      const transcript = await picker.readHistory(id, ctrl.signal, origin);
       if (!transcript.ok) return transcript;
       if (transcript.value.metadata.conversationId !== id || transcript.value.source !== origin) {
         return { ok: false, error: { code: 'INVALID_INPUT', message: '返回的对话或来源与选择不符，请刷新后重试。' } };
