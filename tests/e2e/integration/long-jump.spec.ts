@@ -58,6 +58,9 @@ test('loads successive older pages when prepending history leaves the scroller a
     });
   }, messages);
   await expect(page.locator('[data-message-id="p6"]')).toHaveCount(0);
+  // Let the rail follow the fixture's scroll to the last eight questions before pressing Home.
+  const currentQuestion = rail.locator('[aria-current="location"]');
+  await expect.poll(async () => Number(await currentQuestion.getAttribute('aria-posinset'))).toBeGreaterThan(72);
   await rail.press('Home');
   await rail.getByRole('option', { name: '提问 7，继续', exact: true }).click();
   await expect(page.locator('[data-message-id="p6"]')).toBeInViewport({ timeout: 8_000 });
