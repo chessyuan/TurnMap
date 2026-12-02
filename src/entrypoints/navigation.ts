@@ -9,7 +9,7 @@ function summary(index: IndexSummary): IndexSummary {
 
 export function createNavigation(
   id: string, adapter: ChatGPTAdapter, repository: Pick<MessageRepository, 'applySnapshot' | 'getIndex' | 'getMessage'>,
-  directoryHas?: (id: string) => boolean,
+  directoryHas?: (id: string) => boolean, liveCapture: Pick<MessageRepository, 'applySnapshot'> = repository,
 ): NavigationService {
   let capturing = false;
   let loading = false;
@@ -23,7 +23,7 @@ export function createNavigation(
       if (conversationId !== id) return changed();
       if (capturing) return failure('BUSY', 'Capture already running.');
       capturing = true;
-      try { return await captureToRepository(adapter, repository, id, signal, () => {}); }
+      try { return await captureToRepository(adapter, liveCapture, id, signal, () => {}); }
       finally { capturing = false; }
     },
     async locate(target, signal) {

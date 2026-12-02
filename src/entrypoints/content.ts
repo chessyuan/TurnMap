@@ -7,6 +7,7 @@ import { DEFAULT_SETTINGS, type PanelController, type Result, type TurnMapSettin
 import { ensureHost } from '../ui/host';
 import { createDataClient } from './data-client';
 import { createNavigation } from './navigation';
+import { branchCapture, branchPages } from './branch-capture';
 import { watchSettings } from './index-feed';
 import { requestOptions } from './options-link';
 import { registerHistoryPort } from './history-port';
@@ -62,8 +63,12 @@ async function start() {
       if (signal.aborted || !page.ok || !page.value) return;
       const id = page.value.conversationId;
       currentId = id;
-      const turns = directory = new ConversationDirectory(id, settings.directoryBatchSize ?? DEFAULT_SETTINGS.directoryBatchSize, signal, readDirectoryPage);
-      const navigation = createNavigation(id, adapter, data, messageId => turns.has(messageId));
+      const batch = () => settings.directoryBatchSize ?? DEFAULT_SETTINGS.directoryBatchSize;
+      const pages = branchPages(id, batch);
+      const turns = directory = new ConversationDirectory(id, batch(), signal, pages.read);
+      const applySnapshot = branchCapture({ repository: data, adapter, observe: s => turns.observeSnapshot(s),
+        head: pages.head, read: readDirectoryPage });
+      const navigation = createNavigation(id, adapter, data, messageId => turns.has(messageId), { applySnapshot });
       const services = { repository: data, search: data, navigation, directory: turns, openOptions: requestOptions };
       currentRail = mountRail(host, id, services, signal, railPreferences(settings));
       currentPanel = mountPanel(host, id, services, signal) || undefined;
