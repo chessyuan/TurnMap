@@ -17,7 +17,7 @@ npm run test:e2e
 | --- | --- | --- |
 | TypeScript | 生产代码与测试分别通过 strict 配置。类型断言锁定快照输入、索引订阅、搜索和补全返回类型。 | 跨模块签名兼容。 |
 | Vitest | manifest 声明 MV3、版本和脚本正确，注入范围限定，宿主重复挂载复用同一 Shadow Root，数据库重开保留记录且打开失败返回结构化错误。 | Node 单测使用 happy-dom 和 fake-indexeddb 夹具。 |
-| 构建 | esbuild 打包内容脚本、后台 Worker 和独立设置页。dist 包含 manifest.json、content.js、background.js、options.html、options.js 和 options.css。 | 产物可供 Chromium 加载。 |
+| 构建 | esbuild 打包内容脚本、后台 Worker 和独立设置页。dist 包含 manifest.json、content.js、background.js、options.html、options.js、options.css 及 ZIP 依赖的许可证。 | 产物可供 Chromium 加载。 |
 | Playwright | 在浏览器版本页核对实际启动参数，加载真实 dist，在拦截的 ChatGPT URL 上触发正常注入。确认一个 open Shadow Root、真实扩展 Worker、当前数据库版本、消息与标题收藏的复合主键。检查网站来源没有 TurnMap 库，另一个来源没有扩展宿主。 | 浏览器、扩展和 IndexedDB 真实运行，站点 HTML 是本地合成页。 |
 
 在 `tests/e2e/<模块>/` 中使用 `tests/support/extension.ts` 导出的 test/expect 和 page/context 夹具。HTTP(S) 默认拦截，测试通过 page.route 提供自己的 HTML。浏览器以专用持久目录、强制安全参数、单 worker 和零重试运行。出现浏览器启动或登录错误时停止并报告。详见[项目规则](../AGENTS.md)。
@@ -56,3 +56,15 @@ npm run test:e2e
 - 保存、编辑、分类筛选、搜索和复制提示词。分别取消、确认清理当前索引，检查另一个会话；再清理全部索引、清理收藏，逐步核对收藏和提示词。独立验证旧库升级、并发编辑和跨选项页同步。
 
 2026-12-02，0.2.0 从锁文件安装、严格类型检查和 MV3 构建通过。97 项 Vitest 和 48 项 Chromium Playwright 测试全部通过。实际下载的收藏文件中，同名标题只导出所选的小节。从 Chrome 注册的选项页直接进入数据管理时，需要先选定会话才能清理该会话的索引。已检查 1280 和 360 像素宽的设置页截图，四个分区也通过 320 像素宽度检查。本轮沿用本地页面夹具，登录态 ChatGPT 兼容性另行验收。
+
+## 完整问答与全量目录
+
+运行 `npm run test:e2e -- tests/features/history.spec.ts`，在真实打包扩展中核对尚未本地收录的对话、普通与归档分页、项目、跨分卷文件、六问六答的实际下载，以及读取失败时的行为。账号分页和登录响应用测试路由提供。
+
+从设置页跨筛选勾选两段同名对话并下载 ZIP，解包后逐条核对角色、原文和清单。再保留只匹配一项的筛选，点击全选，检查超过 100 段的目录全部进入清单，损坏的对话有独立的失败原因，所有成功文件通过 CRC 校验。
+
+真实文件验收使用作者发布的 [Seoul Weather Early October 样本](https://github.com/sanand0/openai-conversations/blob/e97c74113ee8b5c650efd8a158d6cbab8abfe4c9/samples/seoul-weather-early-october.json)。把该文件的本机路径放入 `TURNMAP_QA_SEOUL`，同一套件会从设置页选取原始文件，下载并逐条比对公开提问和最终回答的 ID、角色及全文。SHA-256 为 `811bf0956926e0596bc31b06380954f88bcbefdb7fa202de8d0ef22f74f5b9e6`。样本保存在仓库外或忽略目录，用例不会联网抓取个人对话。
+
+将上述固定提交下 `samples/` 目录的六份 JSON 放在同一目录，用 `TURNMAP_QA_ARCHIVES` 指向该目录。批量验收从设置页选择这六份文件，实际下载 ZIP，再用独立确认过的消息 ID 逐条核对 13 问 13 答。其中最长一段连续七轮。[公开样本目录](https://github.com/sanand0/openai-conversations/tree/e97c74113ee8b5c650efd8a158d6cbab8abfe4c9/samples)
+
+2026-12-02，0.2.1 在锁文件安装后通过类型检查、构建、134 项 Vitest 和 56 项 Chromium 端到端测试，两项公开样本验收均已启用。实际下载的六份原档批量包逐条比对通过，Windows 的 ZIP 读取器也独立读出了相同的文件数和问答数。账号目录试验覆盖 129 段普通对话以及归档和项目。测试使用隔离账号响应和公开原档，未接入个人登录会话。

@@ -54,13 +54,16 @@ test('options replace the two rail buttons and control the open conversation liv
     await expect(button(page, '定位到 ' + question)).toHaveCount(0);
     await expect(page.getByRole('tabpanel').getByRole('button', { name: /^定位到 发布计划/ })).toBeVisible();
     await field(options, '显示预览卡片').uncheck();
+    await field(options, '显示悬浮搜索按钮').uncheck();
     await field(options, '打开对话搜索').fill('Ctrl+Alt+J');
     await button(options, '保存快捷键').click();
     await expect(options.getByText('设置已保存。', { exact: true })).toBeVisible();
     await options.reload();
     await expect(field(options, '打开对话搜索')).toHaveValue('Ctrl+Alt+J');
     await expect(field(options, '显示预览卡片')).not.toBeChecked();
+    await expect(field(options, '显示悬浮搜索按钮')).not.toBeChecked();
     await button(page, '关闭对话导航').click();
+    await expect(button(page, '打开对话导航')).toHaveCount(0);
     await page.evaluate(() => {
       const input = document.createElement('textarea');
       input.id = 'qa-chat-input';
@@ -76,6 +79,8 @@ test('options replace the two rail buttons and control the open conversation liv
     await expect(page.getByRole('searchbox', { name: '搜索对话' })).toBeFocused();
 
     await resetSettings(options);
+    await button(page, '关闭对话导航').click();
+    await expect(button(page, '打开对话导航')).toBeVisible();
     for (const [width, height] of [[1280, 880], [360, 740]] as const) {
       await options.setViewportSize({ width, height });
       expect(await options.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
@@ -144,7 +149,7 @@ test('downloads search, bookmark, topic and conversation exports through the pac
     expect(topic.name).toMatch(/\.html$/u);
     expect(topic.text).toContain('主题 · 发布');
     expect(topic.text).toContain('数据完整性');
-    await field(options, '导出范围').selectOption('conversation');
+    await field(options, '导出范围').selectOption('indexed');
     await field(options, '文件格式').selectOption('json');
     const conversation = JSON.parse((await download(options)).text);
     expect(conversation.entries.map((entry: { ordinal: number }) => entry.ordinal)).toEqual([1, 2, 3]);
