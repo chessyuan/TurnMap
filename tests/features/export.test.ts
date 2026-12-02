@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { collectExport } from '../../src/content/ui/export/document';
+import { collectExport, collectHistoryExport } from '../../src/content/ui/export/document';
 import { serializeExport } from '../../src/content/ui/export/formats';
 import type { ConversationIndex, ConversationMessage, FeatureDataService, IndexCoverage, Result } from '../../src/shared';
 
@@ -29,6 +29,27 @@ function services() {
   return data;
 }
 const signal = () => new AbortController().signal;
+
+it('exports the verified active branch including responses missing from a user-only local index', async () => {
+  const data = services();
+  data.getIndex.mockResolvedValue(ok({ ...index, items: [index.items[0]!] }));
+  const transcript = { source: 'account' as const, metadata: index.metadata, omittedParts: 0,
+    messages: [q, { ...a, state: 'final' as const }] };
+  const value = await collectHistoryExport(data, transcript, signal());
+  if (!value.ok) throw Error(value.error.code);
+  expect(value.value.entries.map(entry => [entry.ordinal, entry.text])).toEqual([[1, q.text], [2, a.text]]);
+  expect(value.value.history).toMatchObject({ userCount: 1, assistantCount: 1, source: 'account' });
+  expect(value.value.coverage).toBeNull();
+  for (const format of ['markdown', 'json', 'html'] as const) {
+    const file = serializeExport(value.value, format);
+    expect(file.source).toContain('1 条用户消息和 1 条 AI 回答');
+    expect(file.source).toContain(q.text);
+    expect(file.source).toContain('第一段');
+  }
+  expect(data.readMessages).not.toHaveBeenCalled();
+  expect(await collectHistoryExport(data, { ...transcript, messages: [q] }, signal())).toMatchObject({ ok: false });
+  expect(await collectHistoryExport(data, { ...transcript, messages: [q, a] }, signal())).toMatchObject({ ok: false });
+});
 
 it('exports only the selected repeated heading, retains unresolved notes and states coverage in every format', async () => {
   const result = await collectExport(services(), id, { kind: 'bookmarks' }, signal());

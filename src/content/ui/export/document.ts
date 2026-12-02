@@ -1,6 +1,6 @@
 import type {
   Bookmark, ConversationMessage, ConversationMetadata, FeatureDataService, IndexCoverage,
-  MessageHeading, MessageRef, MessageRole, Result, SearchHit, TopicGroup,
+  HistoryTranscript, MessageHeading, MessageRef, MessageRole, Result, SearchHit, TopicGroup,
 } from '../../../shared';
 import { extractMarkdownHeadings } from '../../extraction/headings';
 
@@ -20,11 +20,12 @@ export interface ExportEntry {
 }
 
 export interface ExportDocument {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
   exportedAt: string;
   conversation: ConversationMetadata;
   scope: ExportScope;
-  coverage: IndexCoverage;
+  coverage: IndexCoverage | null;
+  history?: { source: HistoryTranscript['source']; userCount: number; assistantCount: number; omittedParts: number; annotationRevision: number | null };
   entries: ExportEntry[];
   bookmarks: readonly Bookmark[];
   topics: readonly TopicGroup[];
@@ -57,6 +58,47 @@ function headingSection(message: ConversationMessage, id: string) {
 }
 
 interface Selection { target: MessageRef; bookmark?: Bookmark; hit?: SearchHit }
+
+export async function collectHistoryExport(
+  data: Pick<FeatureDataService, 'getIndex'>, transcript: HistoryTranscript, signal: AbortSignal,
+): Promise<Result<ExportDocument>> {
+  if (signal.aborted) return stopped();
+  const { metadata, messages, source, omittedParts } = transcript;
+  const ids = new Set<string>();
+  const entries: ExportEntry[] = [];
+  let userCount = 0;
+  let assistantCount = 0;
+  for (const message of messages) {
+    if (message.conversationId !== metadata.conversationId || ids.has(message.messageId) || !message.text.trim()) {
+      return { ok: false, error: { code: 'INVALID_INPUT', message: '会话消息的身份或正文不完整，请重新读取。' } };
+    }
+    if (message.state === 'streaming') {
+      return { ok: false, error: { code: 'BUSY', message: '回答仍在生成，请等回答完成后再导出完整对话。' } };
+    }
+    ids.add(message.messageId);
+    if (message.role === 'user') userCount++;
+    else assistantCount++;
+    entries.push({ target: { conversationId: metadata.conversationId, messageId: message.messageId },
+      ordinal: entries.length + 1, role: message.role, state: message.state, text: message.text,
+      ...(message.headings && { headings: message.headings }) });
+  }
+  if (!assistantCount) return { ok: false, error: { code: 'NOT_FOUND',
+    message: '所选来源没有已完成的公开 AI 回答。请核对对话或选取其他来源后重新导出。' } };
+
+  const projection = await data.getIndex(metadata.conversationId, signal);
+  if (!projection.ok) return projection;
+  if (signal.aborted) return stopped();
+  const index = projection.value;
+  const bookmarks = index?.bookmarks ?? index?.items.flatMap(item => item.bookmark ? [item.bookmark] : []) ?? [];
+  const history = { source, userCount, assistantCount, omittedParts, annotationRevision: index?.revision ?? null };
+  const sourceLabel = source === 'account' ? '当前 ChatGPT 账号' : '所选 ChatGPT 导出文件';
+  const completeness = sourceLabel + '的当前分支从开头到最后一个节点共 ' + entries.length + ' 条公开消息，' +
+    '包括 ' + userCount + ' 条用户消息和 ' + assistantCount + ' 条 AI 回答。' +
+    (omittedParts ? '另有 ' + omittedParts + ' 个非文本内容仅保留文字说明。' : '');
+  return { ok: true, value: { schemaVersion: 2, exportedAt: new Date().toISOString(), conversation: metadata,
+    scope: { kind: 'conversation' }, coverage: null, history, entries, bookmarks, topics: index?.topics ?? [],
+    unresolvedCount: 0, completeness } };
+}
 
 export async function collectExport(
   data: Pick<FeatureDataService, 'getCoverage' | 'getIndex' | 'readMessages' | 'search'>,
@@ -148,6 +190,8 @@ export async function collectExport(
     historyStartReached ? '已观测到对话开头。' : '尚未确认对话开头，更早的消息可能尚未加载。',
     '本地已收录 ' + loadedCount + ' 条消息，全文索引已完成 ' + indexedCount + ' 条，待处理 ' + pendingCount + ' 条，失败 ' + failedCount + ' 条。',
     '本次导出 ' + entries.length + ' 个条目，其中 ' + unresolvedCount + ' 个目标缺少可确认的正文。',
+    scope.kind === 'conversation' ? '本地正文含 ' + entries.filter(entry => entry.role === 'user').length +
+      ' 条用户消息和 ' + entries.filter(entry => entry.role === 'assistant').length + ' 条 AI 消息。' : '',
     annotationCoverage,
     '数据来源为本次修订中已观测的页面内容，未加载的消息或其他对话分支可能尚未收录。',
   ].filter(Boolean).join(' ');

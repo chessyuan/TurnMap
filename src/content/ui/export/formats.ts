@@ -14,8 +14,13 @@ function entryTitle(entry: ExportEntry) {
 }
 
 function scopeTitle(doc: ExportDocument) {
+  if (doc.history) return '完整对话 · 当前分支';
   return doc.scope.kind === 'search' ? '搜索结果 · ' + doc.scope.text +
     (doc.scope.role ? ' · ' + (doc.scope.role === 'user' ? '用户' : 'AI') : '') : labels[doc.scope.kind];
+}
+
+function exportStamp(doc: ExportDocument) {
+  return '导出时间 ' + doc.exportedAt + (doc.coverage ? ' · 本地索引修订 ' + doc.coverage.revision : '');
 }
 
 function topicLine(doc: ExportDocument, ids: readonly string[]) {
@@ -38,7 +43,7 @@ function allBookmarkLines(doc: ExportDocument) {
 
 function markdown(doc: ExportDocument) {
   const rows = ['# ' + md(doc.conversation.title || 'TurnMap 对话'), '', md(scopeTitle(doc)), '',
-    '导出时间 ' + doc.exportedAt + ' · 修订 ' + doc.coverage.revision, '', '**数据完整性**　' + doc.completeness];
+    exportStamp(doc), '', '**数据完整性**　' + doc.completeness];
   for (const topic of doc.topics) rows.push('', '## 主题 · ' + md(topic.title), '', md(topicLine(doc, topic.messageIds) || '空主题'));
   const bookmarks = allBookmarkLines(doc);
   if (bookmarks.length) rows.push('', '## 收藏', '', ...bookmarks.map(text => '- ' + md(text)));
@@ -59,8 +64,8 @@ function htmlDocument(doc: ExportDocument) {
     '<meta name="viewport" content="width=device-width,initial-scale=1">',
     '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;">',
     '<title>' + title + '</title><style>html{color-scheme:light dark}body{font:16px/1.65 system-ui,sans-serif;max-width:54rem;margin:auto;padding:2rem 1rem;overflow-wrap:anywhere}article{border-top:1px solid #8886;padding-block:1rem}.body{white-space:pre-wrap}small{opacity:.75}h1,h2{line-height:1.25}</style></head><body>',
-    '<h1>' + title + '</h1><p>' + html(scopeTitle(doc)) + '</p><small>' + html(doc.exportedAt) +
-      ' · 修订 ' + doc.coverage.revision + '</small><p><strong>数据完整性</strong>　' + html(doc.completeness) + '</p>'];
+    '<h1>' + title + '</h1><p>' + html(scopeTitle(doc)) + '</p><small>' + html(exportStamp(doc)) +
+      '</small><p><strong>数据完整性</strong>　' + html(doc.completeness) + '</p>'];
   for (const topic of doc.topics) {
     blocks.push('<section><h2>主题 · ' + html(topic.title) + '</h2><p>' + html(topicLine(doc, topic.messageIds) || '空主题') + '</p></section>');
   }
@@ -83,5 +88,6 @@ export function serializeExport(doc: ExportDocument, format: ExportFormat) {
   const type = format === 'markdown' ? 'text/markdown' : format === 'json' ? 'application/json' : 'text/html';
   const source = format === 'json' ? JSON.stringify(doc, null, 2) + '\n' : format === 'html' ? htmlDocument(doc) : markdown(doc);
   const base = (doc.conversation.title || doc.conversation.conversationId).replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/gu, '-').slice(0, 72).replace(/[. ]+$/u, '');
-  return { filename: 'TurnMap-' + (base || '对话') + '-' + doc.scope.kind + '.' + suffix, type: type + ';charset=utf-8', source };
+  const label = doc.scope.kind === 'conversation' && !doc.history ? 'indexed' : doc.scope.kind;
+  return { filename: 'TurnMap-' + (base || '对话') + '-' + label + '.' + suffix, type: type + ';charset=utf-8', source };
 }
