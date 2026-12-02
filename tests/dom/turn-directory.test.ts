@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { ConversationDirectory, type DirectoryPage } from '../../src/content/adapters/chatgpt/turn-directory';
 import { branchRecords, directoryItems } from '../../src/content/adapters/chatgpt/transcript';
-import type { NavigationItem, Result } from '../../src/shared';
+import type { ConversationSnapshot, NavigationItem, Result } from '../../src/shared';
 
 const item = (n: number, role: 'user' | 'assistant' = 'user'): NavigationItem =>
   ({ conversationId: 'c', messageId: role + n, role, preview: '同名', bookmark: null });
@@ -11,6 +11,59 @@ const ids = (directory: ConversationDirectory) => directory.items.map(row => row
 async function settle(directory: ConversationDirectory) {
   await vi.waitFor(() => { expect(directory.loading).toBe(false); }, { timeout: 1000, interval: 5 });
 }
+
+function view(order: NavigationItem[], stamp: number, branchSwitch?: ConversationSnapshot['branchSwitch']): ConversationSnapshot {
+  return { metadata: { conversationId: 'c', url: 'https://chatgpt.com/c/c', title: null }, observedAt: stamp,
+    messages: order.map(row => ({ ...row, text: row.preview, state: 'final' })),
+    placement: { kind: 'overlap' }, historyStartReached: false, ...(branchSwitch ? { branchSwitch } : {}) };
+}
+
+it('cuts the old directory at the selected sibling, ignores the old cursor response and follows consecutive new turns', async () => {
+  const older = [item(1), item(1, 'assistant')], old = [item(2), item(2, 'assistant'), item(3), item(3, 'assistant')];
+  const fresh = [item(20), item(20, 'assistant')], append = [item(21), item(21, 'assistant')];
+  let finish!: (page: Result<DirectoryPage>) => void;
+  const read = vi.fn<() => Promise<Result<DirectoryPage>>>()
+    .mockResolvedValueOnce(ok([...older, ...old], 'old-cursor'))
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce(ok([...older, ...old], null))
+    .mockResolvedValueOnce(ok([item(0), ...older, ...fresh, ...append], null, 'new-tip'));
+  const d = new ConversationDirectory('c', 3, new AbortController().signal, read);
+  d.start(); await settle(d);
+  d.loadMore();
+  d.observeSnapshot(view([...older, ...fresh], 10, { previousMessageId: 'user2', nextMessageId: 'user20', predecessorId: 'assistant1' }));
+  expect(ids(d)).toEqual([...older, ...fresh].map(x => x.messageId));
+  expect(d.has('user3')).toBe(false);
+  finish(ok([item(-1), ...older, ...old], null));
+  await Promise.resolve();
+  expect(ids(d)).toEqual([...older, ...fresh].map(x => x.messageId));
+  d.observeSnapshot(view([...fresh, ...append], 11));
+  expect(d.messagesWith([...older, ...old]).map(x => x.messageId)).toEqual([...older, ...fresh, ...append].map(x => x.messageId));
+  // A historical viewport that only shows the prefix cannot truncate the active suffix.
+  d.observeSnapshot(view(older, 12));
+  expect(d.has('user21')).toBe(true);
+  d.loadMore(); await settle(d);
+  expect(d.error).toBeTruthy();
+  expect(d.has('user2')).toBe(false);
+  d.loadMore(); await settle(d);
+  expect(d.error).toBeNull();
+  expect(ids(d)).toEqual([item(0), ...older, ...fresh, ...append].map(x => x.messageId));
+  expect(read.mock.calls.map(call => (call as unknown[])[1])).toEqual([null, 'old-cursor', null, null]);
+  d.observeSnapshot(view([...older, ...old], 13, { previousMessageId: 'user20', nextMessageId: 'user2', predecessorId: 'assistant1' }));
+  expect(ids(d)).toEqual([item(0), ...older, ...old].map(x => x.messageId));
+  expect(d.has('user20')).toBe(false);
+});
+
+it('replaces the first question while its original account page is pending', async () => {
+  let finish!: (page: Result<DirectoryPage>) => void;
+  const d = new ConversationDirectory('c', 15, new AbortController().signal, () => new Promise(resolve => { finish = resolve; }));
+  d.start();
+  const fresh = [item(7), item(7, 'assistant')];
+  d.observeSnapshot(view(fresh, 1, { previousMessageId: 'user1', nextMessageId: 'user7', predecessorId: null }));
+  finish(ok([item(1), item(2)], null));
+  await settle(d);
+  expect(ids(d)).toEqual(fresh.map(x => x.messageId));
+  expect(d.messagesWith([item(1), item(2)])).toEqual(d.items);
+});
 
 it('slices oversized pages by questions, keeps their answers and uses spare rounds before another request', async () => {
   const all = Array.from({ length: 9 }, (_, i) => [item(i), item(i, 'assistant')]).flat();

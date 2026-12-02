@@ -1,4 +1,5 @@
-import type { NavigationItem, Result, TurnDirectory } from '../../../shared';
+import type { ConversationSnapshot, NavigationItem, Result, TurnDirectory } from '../../../shared';
+import { messagePreview } from '../../../shared/indexing/text';
 
 export interface DirectoryPage {
   items: readonly NavigationItem[];
@@ -9,6 +10,22 @@ export interface DirectoryPage {
 
 type ReadPage = (id: string, before: string | null, size: number, owner: string | null,
   signal: AbortSignal) => Promise<Result<DirectoryPage>>;
+
+/** Join two ordered windows at shared IDs without guessing the order of two independent gaps. */
+function joinWindows(known: readonly NavigationItem[], incoming: readonly NavigationItem[]) {
+  const positions = new Map(known.map((row, i) => [row.messageId, i]));
+  const joined: NavigationItem[] = [];
+  let from = 0, cursor = 0, matches = 0;
+  for (let i = 0; i < incoming.length; i++) {
+    const index = positions.get(incoming[i]!.messageId);
+    if (index === undefined) continue;
+    if (index < from || index > from && i > cursor) return null;
+    joined.push(...known.slice(from, index), ...incoming.slice(cursor, i), known[index]!);
+    from = index + 1; cursor = i + 1; matches++;
+  }
+  if (!matches || from < known.length && cursor < incoming.length) return null;
+  return joined.concat(known.slice(from), incoming.slice(cursor));
+}
 
 /** Holds short previews only for this route. A full legacy graph can serve several batches from memory. */
 export class ConversationDirectory implements TurnDirectory {
@@ -25,6 +42,12 @@ export class ConversationDirectory implements TurnDirectory {
   private goal = 0;
   private restart = false;
   private published = new Set<string>();
+  private request: AbortController | undefined;
+  private lastObservation = -Infinity;
+  private lastWindow: readonly NavigationItem[] = [];
+  private activeSuffix: Set<string> | undefined;
+  private retired = new Set<string>();
+  private verifyPage = false;
 
   constructor(private readonly id: string, public batchSize: number, private readonly life: AbortSignal,
     private readonly read: ReadPage) {}
@@ -34,9 +57,10 @@ export class ConversationDirectory implements TurnDirectory {
 
   /** Use confirmed branch order, while retaining edits and new messages observed by the page. */
   messagesWith(local: readonly NavigationItem[]): readonly NavigationItem[] {
-    if (!this.items.length) return local;
+    if (!this.items.length) return this.activeSuffix ? [] : local;
     const byId = new Map(local.map(item => [item.messageId, item]));
     const result = this.items.map(item => byId.get(item.messageId) ?? item);
+    if (this.activeSuffix) return result;
     const newestId = this.items.at(-1)!.messageId;
     let last = local.findIndex(item => item.messageId === newestId);
     if (last < 0) {
@@ -50,6 +74,60 @@ export class ConversationDirectory implements TurnDirectory {
     return result;
   }
 
+  /** Receives the very same ordered DOM window as capture. Only a witnessed fork can cut a cached suffix. */
+  observeSnapshot(snapshot: ConversationSnapshot): void {
+    if (this.life.aborted || snapshot.metadata.conversationId !== this.id || snapshot.observedAt <= this.lastObservation ||
+      snapshot.messages.some(row => row.conversationId !== this.id)) return;
+    this.lastObservation = snapshot.observedAt;
+    if (!snapshot.messages.length) return;
+    const rows: NavigationItem[] = snapshot.messages.map(row => ({ conversationId: this.id, messageId: row.messageId,
+      role: row.role, preview: messagePreview(row.text), bookmark: null, ...(row.headings ? { headings: row.headings } : {}) }));
+    const fork = snapshot.branchSwitch;
+    if (fork) {
+      const pivot = rows.findIndex(row => row.messageId === fork.nextMessageId);
+      if (pivot < 0 || rows.some(row => row.messageId === fork.previousMessageId)) return;
+      const prior = this.messages.length ? this.messages : this.lastWindow;
+      const old = prior.findIndex(row => row.messageId === fork.previousMessageId);
+      const previous = prior.findIndex(row => row.messageId === fork.predecessorId);
+      const cut = fork.predecessorId === null ? 0 : old >= 0 ? old : previous >= 0 ? previous + 1 : -1;
+      const knownPrefix = cut < 0 ? [] : prior.slice(0, cut);
+      const visiblePrefix = rows.slice(0, pivot);
+      const prefix = joinWindows(knownPrefix, visiblePrefix) ?? (knownPrefix.length ? knownPrefix : visiblePrefix);
+      const suffix = rows.slice(pivot);
+      this.retired = new Set([fork.previousMessageId, ...(cut >= 0 ? prior.slice(cut).map(row => row.messageId) : [])]);
+      for (const row of rows) this.retired.delete(row.messageId);
+      this.activeSuffix = new Set(suffix.map(row => row.messageId));
+      this.request?.abort();
+      this.request = undefined;
+      this.loading = this.restart = false;
+      this.error = this.tip = this.owner = null;
+      this.used.clear();
+      this.next = undefined;
+      this.verifyPage = true;
+      this.goal = Math.max(this.goal, this.batchSize);
+      this.replace([...prefix, ...suffix]);
+      this.publish();
+      this.notify();
+    } else if (this.messages.length && !rows.some(row => this.retired.has(row.messageId))) {
+      const tail = this.messages.at(-1)!.messageId;
+      const last = rows.findIndex(row => row.messageId === tail);
+      const after = snapshot.placement.kind === 'after' && snapshot.placement.anchorId === tail;
+      const appended = last >= 0 || after ? rows.slice(last + 1) : [];
+      if (appended.length) {
+        const known = new Set(this.messages.map(row => row.messageId));
+        if (appended.every(row => !known.has(row.messageId))) {
+          for (const row of appended) this.activeSuffix?.add(row.messageId);
+          this.replace([...this.messages, ...appended]);
+          // New turns do not close previously opened turns.
+          this.goal += appended.filter(row => row.role === 'user').length;
+          this.publish();
+          this.notify();
+        }
+      }
+    }
+    this.lastWindow = rows;
+  }
+
   subscribe(listener: () => void) {
     this.listeners.add(listener);
     return () => { this.listeners.delete(listener); };
@@ -61,7 +139,7 @@ export class ConversationDirectory implements TurnDirectory {
 
   private publish() {
     let start = 0;
-    if (this.turns.length > this.goal || this.next !== null) {
+    if (this.turns.length > this.goal || this.next !== null && (!this.activeSuffix || this.turns.length > 0)) {
       // The leading answer of a split page belongs to a question on an older page.
       start = this.turns[Math.max(0, this.turns.length - this.goal)] ?? this.messages.length;
     }
@@ -83,35 +161,42 @@ export class ConversationDirectory implements TurnDirectory {
     if (this.loading || this.life.aborted || !this.hasMore) return;
     if (!this.error) this.goal = Math.min(this.goal, this.turns.length) + this.batchSize;
     if (this.restart) {
-      this.messages = []; this.turns = []; this.next = undefined; this.tip = this.owner = null;
+      if (!this.activeSuffix) this.replace([]);
+      this.verifyPage = !!this.activeSuffix;
+      this.next = undefined; this.tip = this.owner = null;
       this.used.clear(); this.restart = false;
-      this.goal = this.batchSize;
+      if (!this.activeSuffix) this.goal = this.batchSize;
     }
     void this.fill();
   }
 
   private async fill() {
-    const signal = this.life;
+    const request = new AbortController();
+    this.request = request;
+    const abort = () => request.abort();
+    this.life.addEventListener('abort', abort, { once: true });
+    const signal = request.signal;
     this.loading = true;
     this.error = null;
     this.notify();
     try {
       // Every useful page adds a turn toward this click's goal. Also bound pages containing only tools.
       let emptyPages = 0;
-      while (this.turns.length < this.goal && this.next !== null) {
+      while ((this.verifyPage || this.turns.length < this.goal) && this.next !== null) {
         if (emptyPages === 3) { this.error = '连续三页没有更早的提问，可继续加载。'; break; }
         const count = this.turns.length;
-        const size = Math.min(this.batchSize, this.goal - this.turns.length);
+        const size = this.verifyPage ? this.batchSize : Math.min(this.batchSize, this.goal - this.turns.length);
         const page = await this.read(this.id, this.next ?? null, size, this.owner, signal);
         if (signal.aborted) return;
         if (!page.ok) { this.error = page.error.message; this.restart = page.error.code === 'STALE_CURSOR'; break; }
         const { items, before, tip, owner } = page.value;
         if ((before && this.used.has(before)) || (this.tip && tip && this.tip !== tip) ||
-            (this.owner && owner && this.owner !== owner) || !this.prepend(items)) {
+            (this.owner && owner && this.owner !== owner) || !this.accept(items)) {
           this.error = '对话分支或分页已变化，可重新读取目录。';
           this.restart = true;
           break;
         }
+        this.verifyPage = false;
         if (before) this.used.add(before);
         this.next = before;
         this.tip ??= tip;
@@ -126,20 +211,35 @@ export class ConversationDirectory implements TurnDirectory {
     } catch {
       if (!signal.aborted) this.error = '目录读取中断，可重新加载。';
     } finally {
-      this.loading = false;
-      this.notify();
+      this.life.removeEventListener('abort', abort);
+      if (this.request === request) {
+        this.request = undefined;
+        this.loading = false;
+        this.notify();
+      }
     }
   }
 
-  private prepend(page: readonly NavigationItem[]) {
+  private accept(page: readonly NavigationItem[]) {
     const ids = new Set(page.map(item => item.messageId));
-    if (ids.size !== page.length || page.some(item => item.conversationId !== this.id)) return false;
+    if (ids.size !== page.length || page.some(item => item.conversationId !== this.id || this.retired.has(item.messageId))) return false;
+    if (this.verifyPage) {
+      if (!page.some(row => this.activeSuffix?.has(row.messageId))) return false;
+      const joined = joinWindows(this.messages, page);
+      if (!joined) return false;
+      this.replace(joined);
+      return true;
+    }
     const known = new Set(this.messages.map(item => item.messageId));
     const overlap = page.findIndex(item => known.has(item.messageId));
     if (overlap >= 0 && page.slice(overlap).some((item, i) => item.messageId !== this.messages[i]?.messageId)) return false;
-    this.messages = [...(overlap < 0 ? page : page.slice(0, overlap)), ...this.messages];
+    this.replace([...(overlap < 0 ? page : page.slice(0, overlap)), ...this.messages]);
+    return true;
+  }
+
+  private replace(rows: readonly NavigationItem[]) {
+    this.messages = rows;
     this.turns = [];
     this.messages.forEach((item, index) => { if (item.role === 'user') this.turns.push(index); });
-    return true;
   }
 }

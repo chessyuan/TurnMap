@@ -1,0 +1,160 @@
+import type { ConversationSnapshot, MessageRole } from '../../shared';
+import type { RenderedMessage } from '../adapters/chatgpt/turns';
+
+type Switch = NonNullable<ConversationSnapshot['branchSwitch']>;
+const shellSelector = '[data-turn-key],[data-turn-id-container],article,section[data-turn],[data-testid^="conversation-turn-"]';
+const roleSelector = '[data-message-author-role],[data-chatgpt-search-unit-key],[data-content-search-unit-key],[data-turn]';
+const prose = '.markdown,pre,[data-response-body],[data-user-message-bubble="true"]';
+
+interface Slot {
+  id: string;
+  role: MessageRole;
+  node: Element;
+  shell: Element;
+  parent: Element | null;
+  previousShell: Element | null;
+  position: RenderedMessage['position'];
+  predecessor?: string | null;
+}
+
+/** Keep evidence from before React removes an editor or a selected version's body. */
+export class BranchTracker {
+  private rows: Slot[] = [];
+  private first: Slot | undefined;
+  private intent?: { target: Slot; previousIds: Set<string>; editing: boolean; expires: number };
+  private answers = new Map<string, string>();
+
+  listen(doc: Document) {
+    const clear = () => { delete this.intent; };
+    const click = (event: Event) => {
+      const el = event.target as Element | null;
+      const button = el?.closest?.('button,[role="button"],[role="menuitem"]');
+      if (!button || button.closest(prose) || button.matches(':disabled,[aria-disabled="true"]')) return;
+      const labels = ['aria-label', 'title', 'data-testid'].map(attr => button.getAttribute(attr) ?? '');
+      labels.push(button.textContent?.trim() ?? '');
+      const any = (re: RegExp) => labels.some(label => re.test(label));
+      const shell = button.closest(shellSelector);
+      if (this.intent?.editing && shell && this.inTargetShell(this.intent.target, shell)) {
+        if (any(/^(?:cancel|取消)$/iu)) { clear(); return; }
+        if (any(/^(?:save(?: changes| (?:&|and) submit)?|submit|send|保存(?:并提交|更改)?|提交|发送)$/iu)) {
+          this.intent.editing = false;
+          this.intent.expires = Date.now() + 30_000;
+          return;
+        }
+      }
+      if (!shell) return;
+      const edit = any(/^(?:edit (?:message|prompt)|edit-(?:turn|message)-action-button|编辑(?:消息|提问|提示词))$/iu);
+      const retry = any(/^(?:regenerate(?: (?:answer|response))?|retry|try again|regenerate-turn-action-button|重新生成(?:回复|回答)?|重试)$/iu);
+      const version = any(/^(?:(?:previous|next) (?:version|response|answer|message|revision)|(?:上|下)(?:一个|一条|一版|一个版本|一個|則)(?:版本|回答|回复|消息)?|(?:previous|next)-(?:response|version|turn)(?:-action-button)?)$/iu)
+        || any(/^(previous|next|上一个|下一个)$/iu) && /\d+\s*\/\s*\d+/u.test(button.parentElement?.textContent ?? '');
+      if (!edit && !retry && !version) return;
+      const local = this.rows.filter(row => row.shell === shell || shell.contains(row.node));
+      const marker = button.closest(roleSelector);
+      let scope = local.filter(row => row.node.contains(button) || marker && marker.contains(row.node));
+      if (edit || retry) scope = local.filter(row => row.role === (edit ? 'user' : 'assistant'));
+      else if (scope.length !== 1 && any(/(?:response|answer|回复|回答)/iu)) scope = local.filter(row => row.role === 'assistant');
+      else if (!scope.length) scope = local;
+      if (scope.length !== 1) return;
+      this.intent = { target: scope[0]!, previousIds: new Set(this.rows.map(row => row.id)),
+        editing: edit, expires: edit ? Infinity : Date.now() + 30_000 };
+    };
+    const submit = (event: Event) => {
+      const shell = (event.target as Element | null)?.closest?.(shellSelector);
+      if (this.intent?.editing && shell && this.inTargetShell(this.intent.target, shell)) {
+        this.intent.editing = false;
+        this.intent.expires = Date.now() + 30_000;
+      }
+    };
+    const key = (event: KeyboardEvent) => { if (event.key === 'Escape') clear(); };
+    doc.addEventListener('click', click, true);
+    doc.addEventListener('submit', submit, true);
+    doc.addEventListener('keydown', key, true);
+    doc.addEventListener('wheel', clear, { capture: true, passive: true });
+    doc.addEventListener('touchmove', clear, { capture: true, passive: true });
+    return () => {
+      doc.removeEventListener('click', click, true);
+      doc.removeEventListener('submit', submit, true);
+      doc.removeEventListener('keydown', key, true);
+      doc.removeEventListener('wheel', clear, true);
+      doc.removeEventListener('touchmove', clear, true);
+    };
+  }
+
+  private inTargetShell(old: Slot, shell: Element) {
+    return old.shell === shell || !old.shell.isConnected && shell.parentElement === old.parent &&
+      shell.previousElementSibling === old.previousShell;
+  }
+
+  inspect(rendered: RenderedMessage[], atStart: boolean): Switch | undefined {
+    const rows: Slot[] = rendered.map(row => {
+      const shell = row.element.closest(shellSelector) ?? row.element;
+      return { id: row.message.messageId, role: row.message.role, node: row.element, shell,
+        parent: shell.parentElement, previousShell: shell.previousElementSibling, position: row.position };
+    });
+    if (!rows.length) return;
+    const previous = new Map(this.rows.map(row => [row.id, row]));
+    const visible = new Set(rows.map(row => row.id));
+    const answers = new Map<string, string>();
+    const grouped = new Map<Element, Slot[]>();
+    for (const row of rows) {
+      const group = grouped.get(row.shell);
+      if (group) group.push(row);
+      else grouped.set(row.shell, [row]);
+    }
+    for (const group of grouped.values()) {
+      const [q, a] = group;
+      if (group.length === 2 && q?.role === 'user' && a?.role === 'assistant') answers.set(q.id, a.id);
+    }
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]!, before = rows[i - 1];
+      if (i === 0 && atStart) row.predecessor = null;
+      else if (before && (before.position && row.position && before.position.list === row.position.list &&
+        before.position.index + 1 === row.position.index || answers.get(before.id) === row.id)) row.predecessor = before.id;
+    }
+    let change: Switch | undefined;
+    const declare = (old: string, row: Slot, predecessor: string | null | undefined) => {
+      if (old === row.id || visible.has(old)) return;
+      change = { previousMessageId: old, nextMessageId: row.id,
+        ...(predecessor !== undefined ? { predecessorId: predecessor } : {}) };
+    };
+    if (this.intent && Date.now() > this.intent.expires) delete this.intent;
+    const intent = this.intent;
+    if (intent && !intent.editing && !visible.has(intent.target.id)) {
+      const target = intent.target;
+      const candidates = rows.filter(row => row.role === target.role && !intent.previousIds.has(row.id) &&
+        (this.inTargetShell(target, row.shell) || target.predecessor != null && row.predecessor === target.predecessor));
+      if (candidates.length === 1) {
+        const next = candidates[0]!;
+        declare(target.id, next, next.predecessor === target.predecessor ? target.predecessor : undefined);
+      }
+    }
+    if (!change && atStart && this.first && this.first.role === rows[0]!.role) declare(this.first.id, rows[0]!, null);
+    // A list whose shared identities changed positions is being renumbered. Its former slots cannot establish a fork.
+    const moved = new Set<Element>();
+    for (const row of rows) {
+      const old = previous.get(row.id)?.position;
+      if (old && row.position && old.list === row.position.list && old.index !== row.position.index) moved.add(old.list);
+    }
+    const slots = new Map<Element, Map<string, Slot>>();
+    for (const old of this.rows) {
+      if (!old.position || moved.has(old.position.list)) continue;
+      const byIndex = slots.get(old.position.list) ?? new Map<string, Slot>();
+      byIndex.set(old.role + old.position.index, old);
+      slots.set(old.position.list, byIndex);
+    }
+    for (const row of rows) {
+      if (change) break;
+      const old = row.position && slots.get(row.position.list)?.get(row.role + row.position.index);
+      if (old) declare(old.id, row, old.predecessor === row.predecessor ? row.predecessor : undefined);
+      if (!change && row.predecessor && answers.get(row.predecessor) === row.id) {
+        const priorAnswer = this.answers.get(row.predecessor);
+        if (priorAnswer) declare(priorAnswer, row, row.predecessor);
+      }
+    }
+    if (change) { delete this.intent; this.answers.clear(); }
+    if (atStart) this.first = rows[0];
+    for (const [q, a] of answers) this.answers.set(q, a);
+    this.rows = rows;
+    return change;
+  }
+}

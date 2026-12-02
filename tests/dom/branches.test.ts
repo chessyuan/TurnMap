@@ -1,0 +1,76 @@
+import { expect, it } from 'vitest';
+import { delivered, ids, observe, thread, turn } from './fixture';
+
+function round(q: string, a: string) {
+  const article = document.createElement('article');
+  article.dataset.turnKey = q;
+  article.innerHTML = '<div data-chatgpt-search-unit-key="x:user"><div data-user-message-bubble="true">同一问题</div>' +
+    '<button aria-label="Edit message"></button><button aria-label="Previous version"></button></div>' +
+    '<div data-chatgpt-search-unit-key="y:assistant"><div data-response-body>回答</div>' +
+    '<button aria-label="Regenerate response"></button></div>';
+  article.children[0]!.setAttribute('data-chatgpt-search-message-ids', q);
+  article.children[1]!.setAttribute('data-chatgpt-search-message-ids', a);
+  return article;
+}
+
+it('marks the first changed semantic slot even when two questions have identical text', async () => {
+  const row = (id: string, pos: number) => turn(id, '相同', pos % 2 ? 'user' : 'assistant', pos);
+  thread().append(row('q1', 1), row('a1', 2), row('q2', 3), row('a2', 4), row('q3', 5));
+  const stream = observe(); await stream.next();
+  thread().replaceChildren(row('q1', 1), row('a1', 2), row('q2b', 3), row('a2b', 4));
+  expect((await stream.next()).branchSwitch).toEqual({ previousMessageId: 'q2', nextMessageId: 'q2b', predecessorId: 'a1' });
+  thread().append(row('q4', 5));
+  expect((await stream.next()).branchSwitch).toBeUndefined();
+  thread().replaceChildren(row('q0', 1), row('a0', 2));
+  expect((await stream.next()).branchSwitch).toEqual({ previousMessageId: 'q1', nextMessageId: 'q0', predecessorId: null });
+});
+
+it('separates a mid-list same-slot replacement from virtual reindexing and unmounted gaps', async () => {
+  thread().append(turn('a', 'a', 'assistant', 40));
+  const stream = observe(); await stream.next();
+  thread().replaceChildren(turn('b', 'b', 'assistant', 40));
+  expect((await stream.next()).branchSwitch).toEqual({ previousMessageId: 'a', nextMessageId: 'b' });
+  thread().replaceChildren(turn('b', 'b', 'assistant', 42), turn('c', 'c', 'assistant', 40));
+  expect((await stream.next()).branchSwitch).toBeUndefined();
+  thread().replaceChildren(turn('b', 'b', 'assistant'), turn('far', 'far'));
+  expect((await stream.next()).branchSwitch).toBeUndefined();
+  thread().replaceChildren(turn('b', 'b', 'assistant'), turn('further', 'further'));
+  expect((await stream.next()).branchSwitch).toBeUndefined();
+});
+
+it('retains the edited message through editor mount, save, unmount and a fresh first turn without ARIA', async () => {
+  const old = round('q1', 'a1');
+  thread().append(old, round('q2', 'a2'));
+  const stream = observe(); expect(ids(await stream.next())).toEqual(['q1', 'a1', 'q2', 'a2']);
+  old.querySelector<HTMLButtonElement>('[aria-label="Edit message"]')!.click();
+  old.children[0]!.innerHTML = '<textarea>同一问题</textarea><button>Save &amp; Submit</button><button>Cancel</button>';
+  expect(ids(await stream.next())).toEqual(['a1', 'q2', 'a2']);
+  old.querySelector('button')!.click();
+  thread().replaceChildren(); await delivered();
+  thread().append(round('q1b', 'a1b'));
+  const changed = await stream.next();
+  expect(ids(changed)).toEqual(['q1b', 'a1b']);
+  expect(changed.branchSwitch).toEqual({ previousMessageId: 'q1', nextMessageId: 'q1b' });
+});
+
+it('locates a regenerated answer within the same current question, including a later switch back', async () => {
+  const first = round('q', 'old');
+  thread().append(first, round('later', 'later-answer'));
+  const stream = observe(); await stream.next();
+  first.querySelector<HTMLButtonElement>('[aria-label="Regenerate response"]')!.click();
+  thread().replaceChildren(round('q', 'new'));
+  expect((await stream.next()).branchSwitch).toEqual({ previousMessageId: 'old', nextMessageId: 'new', predecessorId: 'q' });
+  thread().replaceChildren(round('q', 'old'), round('later', 'later-answer'));
+  expect((await stream.next()).branchSwitch).toEqual({ previousMessageId: 'new', nextMessageId: 'old', predecessorId: 'q' });
+});
+
+it('drops cancelled edits and does not infer a new branch from a shared window edge', async () => {
+  const first = round('q', 'a'), second = round('old', 'reply');
+  thread().append(first, second);
+  const stream = observe(); await stream.next();
+  second.querySelector<HTMLButtonElement>('[aria-label="Edit message"]')!.click();
+  const cancel = document.createElement('button');
+  cancel.textContent = 'Cancel'; second.append(cancel); cancel.click();
+  second.replaceWith(round('far', 'far-reply'));
+  expect((await stream.next()).branchSwitch).toBeUndefined();
+});

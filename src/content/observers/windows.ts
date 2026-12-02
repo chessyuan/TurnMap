@@ -2,6 +2,7 @@ import type { ConversationMetadata, ConversationSnapshot, TurnMapError } from '.
 import { boundPage, conversationRoot, problem } from '../adapters/chatgpt/page';
 import { atStart, TurnReader, type NodeOwners, type RenderedMessage } from '../adapters/chatgpt/turns';
 import { Visibility } from '../extraction/visible';
+import { BranchTracker } from './branches';
 
 type Placement = ConversationSnapshot['placement'];
 type Emit = (snapshot: ConversationSnapshot, rows: RenderedMessage[]) => void;
@@ -21,15 +22,22 @@ class WindowTracker {
   private previous?: ConversationSnapshot;
   private previousRows: RenderedMessage[] = [];
   private readonly seen = new Set<string>();
-  private readonly positions = new WeakMap<Element, Map<number, string>>();
+  private positions = new WeakMap<Element, Map<number, string>>();
 
-  constructor(private readonly reader: TurnReader, private readonly timestamp: () => number) {}
+  constructor(private readonly reader: TurnReader, private readonly timestamp: () => number,
+    private readonly branches: BranchTracker) {}
 
   update(root: Element, metadata: ConversationMetadata, records: readonly MutationRecord[], emit: Emit): boolean {
     this.reader.invalidate(records);
     const visible = new Visibility();
     const rows = this.reader.read(root, visible);
     if (!rows.length && this.seen.size && this.previous?.metadata.title === metadata.title) return true;
+    const historyStartReached = atStart(root, rows[0], visible);
+    const branchSwitch = this.branches.inspect(rows, historyStartReached);
+    if (branchSwitch) {
+      this.seen.clear();
+      this.positions = new WeakMap();
+    }
     let placement: Placement = { kind: 'overlap' };
     if (rows.length && this.seen.size && !rows.some((row) => this.seen.has(row.message.messageId))) {
       const anchor = this.anchor(rows, records);
@@ -39,7 +47,7 @@ class WindowTracker {
     this.previousRows = rows;
     const snapshot = {
       metadata, observedAt: this.previous?.observedAt ?? 0, messages: rows.map((row) => row.message),
-      placement, historyStartReached: atStart(root, rows[0], visible),
+      placement, historyStartReached, ...(branchSwitch ? { branchSwitch } : {}),
     };
     if (this.previous && sameWindow(this.previous, snapshot)) return true;
     snapshot.observedAt = this.timestamp();
@@ -90,12 +98,15 @@ class WindowTracker {
 
 export function watchWindows(doc: Document, id: string, owners: NodeOwners, timestamp: () => number,
   signal: AbortSignal, emit: Emit, fail: (error: TurnMapError) => void): () => void {
-  const tracker = new WindowTracker(new TurnReader(id, owners), timestamp);
-  return watchConversationDom(doc, id, signal, (root, metadata, records) => {
+  const branches = new BranchTracker();
+  const tracker = new WindowTracker(new TurnReader(id, owners), timestamp, branches);
+  const detach = branches.listen(doc);
+  const stop = watchConversationDom(doc, id, signal, (root, metadata, records) => {
     if (!root) {
       emit({ metadata, observedAt: timestamp(), messages: [], placement: { kind: 'overlap' }, historyStartReached: false }, []);
     } else if (!tracker.update(root, metadata, records, emit)) return problem('ORDER_CONFLICT');
-  }, fail);
+  }, error => { detach(); fail(error); });
+  return () => { detach(); stop(); };
 }
 
 type DomChange = (root: Element | null, metadata: ConversationMetadata, records: readonly MutationRecord[]) => TurnMapError | void;
@@ -169,7 +180,8 @@ export function watchConversationDom(doc: Document, id: string, signal: AbortSig
     attributeFilter: [
       'class', 'id', 'style', 'role', 'open', 'hidden', 'inert', 'contenteditable', 'alt',
       'aria-hidden', 'aria-busy', 'aria-label', 'aria-posinset', 'aria-setsize',
-      'data-testid', 'data-state', 'data-role', 'data-turn', 'data-thread-find-target', 'data-conversation-id',
+      'data-testid', 'data-state', 'data-role', 'data-turn', 'data-turn-key', 'data-turn-id', 'data-turn-id-container',
+      'data-thread-find-target', 'data-conversation-id',
       'data-message-id', 'data-message-author-role', 'data-chatgpt-search-unit-key', 'data-chatgpt-search-message-ids',
       'data-content-search-unit-key', 'data-response-body', 'data-user-message-bubble',
       'data-app-action-timeline-scroll', 'data-chatgpt-conversation-selection-target',
