@@ -250,6 +250,25 @@ it('retains good items after a malformed row and previews from a project whose r
   expect(result.warnings.join(' ')).toMatch(/g-p-preview/u);
 });
 
+it('follows only verified projects in a sidebar mixed with custom GPTs, retaining nested project previews', async () => {
+  const projectRequests: string[] = [];
+  localServer(url => {
+    if (url.pathname === catalogPath) return json({ items: [], total: 0 });
+    if (url.pathname === projectPath) return json({ items: [
+      { kind: 'gizmo', gizmo: { id: 'g-custom' }, conversations: { items: [{ id: 'custom-preview' }] } },
+      { gizmo: { gizmo: { id: 'another-gpt', gizmo_type: 'gpt' } } },
+      { gizmo: { gizmo: { id: 'g-p-identified' }, conversations: { items: [{ id: 'project-preview' }] } } },
+      { gizmo: { id: 'typed-project', gizmo_type: 'snorlax' } },
+    ], cursor: null });
+    projectRequests.push(url.pathname);
+    return json({ items: [{ id: url.pathname.includes('typed-project') ? 'typed-chat' : 'project-chat' }], cursor: null });
+  });
+  const result = value(await createAccountHistory().listCatalog!(controller().signal));
+  expect(projectRequests).toEqual(['/backend-api/gizmos/g-p-identified/conversations', '/backend-api/gizmos/typed-project/conversations']);
+  expect(result.conversations.map(row => row.conversationId)).toEqual(['project-preview','project-chat','typed-chat']);
+  expect(result.warnings).toEqual([]);
+});
+
 it('on rate limit stops network enumeration and only adds validated current-chat and sidebar links', async () => {
   document.body.innerHTML = '<nav><a href="/c/sidebar?x=1#y"> Sidebar chat </a><a href="/g/g-p-test/c/in-project">Project chat</a>' +
     '<a href="/share/id">share</a><a href="https://other.example/c/cross">cross</a><a href="/c/sidebar">duplicate</a></nav>' +
