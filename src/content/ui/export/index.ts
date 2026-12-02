@@ -1,7 +1,9 @@
 import type { FeatureContext, FeatureDataService, HistoryTranscript, MessageRole, Result } from '../../../shared';
 import { createConversationPicker } from '../settings/conversation-picker';
 import { action, element, field, notice, option, report } from '../settings/controls';
+import { createBatchControls } from './batch-controls';
 import { collectExport, collectHistoryExport, type ExportDocument, type ExportScope } from './document';
+import { downloadBlob } from './download';
 import { serializeExport, type ExportFormat } from './formats';
 
 export function mountExport(container: HTMLElement, data: FeatureDataService, context: FeatureContext, signal: AbortSignal): void {
@@ -9,7 +11,6 @@ export function mountExport(container: HTMLElement, data: FeatureDataService, co
   const doc = container.ownerDocument;
   const form = element(doc, 'form', 'group tm-export');
   const picker = createConversationPicker(doc, data, '导出会话', context.conversationId, signal, selectionChanged);
-  form.append(picker.root);
   function addField(name: string, control: HTMLElement) {
     const label = field(doc, name, control);
     form.append(label);
@@ -18,8 +19,15 @@ export function mountExport(container: HTMLElement, data: FeatureDataService, co
   function options(select: HTMLSelectElement, values: readonly (readonly [string, string])[]) {
     select.replaceChildren(...values.map(([value, label]) => option(doc, value, label)));
   }
+  const mode = element(doc, 'select');
+  options(mode, [['single', '单个对话'], ['batch', '批量打包 ZIP']]);
+  mode.value = 'single';
+  addField('导出方式', mode);
+  const format = element(doc, 'select');
+  const batch = createBatchControls(doc, data, picker, signal, format, mode);
+  form.append(picker.root, batch.list);
   const kind = element(doc, 'select');
-  addField('导出范围', kind);
+  const kindField = addField('导出范围', kind);
   options(kind, [['conversation', '完整对话'], ['indexed', '仅导出本地已收录内容'], ['bookmarks', '收藏节点'],
     ['topics', '主题'], ['search', '搜索结果']]);
   const source = element(doc, 'select');
@@ -27,7 +35,6 @@ export function mountExport(container: HTMLElement, data: FeatureDataService, co
   const topic = element(doc, 'select');
   const query = element(doc, 'input'); query.type = 'search';
   const role = element(doc, 'select');
-  const format = element(doc, 'select');
   const topicField = addField('导出主题', topic);
   const queryField = addField('搜索关键词', query);
   const roleField = addField('搜索角色', role);
@@ -38,7 +45,7 @@ export function mountExport(container: HTMLElement, data: FeatureDataService, co
   const submit = action(doc, '下载文件', 'button primary'); submit.type = 'submit';
   const actions = element(doc, 'div', 'actions'); actions.append(submit);
   const status = notice(doc);
-  form.append(coverage, actions, status); container.append(form);
+  form.append(coverage, actions, status, batch.output); container.append(form);
   let selectedId = '';
   let listedByAccount = false;
   let listedInFile = false;
@@ -53,14 +60,16 @@ export function mountExport(container: HTMLElement, data: FeatureDataService, co
   kind.value = query.value ? 'search' : 'conversation';
 
   function update() {
+    const multiple = mode.value === 'batch';
+    kindField.hidden = coverage.hidden = actions.hidden = status.hidden = multiple;
     const full = kind.value === 'conversation';
     const selected = picker.selected;
-    topicField.hidden = kind.value !== 'topics';
-    queryField.hidden = roleField.hidden = kind.value !== 'search';
-    sourceField.hidden = !full || !selected || !data.history;
+    topicField.hidden = multiple || kind.value !== 'topics';
+    queryField.hidden = roleField.hidden = multiple || kind.value !== 'search';
+    sourceField.hidden = multiple || !full || !selected || !data.history;
     source.disabled = source.options.length <= 1;
-    query.required = kind.value === 'search';
-    submit.disabled = !selected || !!exporting || (full ? !data.history : !selected.local || !localReady) ||
+    query.required = !multiple && kind.value === 'search';
+    submit.disabled = multiple || !selected || !!exporting || (full ? !data.history : !selected.local || !localReady) ||
       (query.required && !query.value.trim());
     if (!selected) { report(coverage, ''); return; }
     if (full) {
@@ -107,6 +116,7 @@ export function mountExport(container: HTMLElement, data: FeatureDataService, co
     report(status, '');
   }
   function selectionChanged() {
+    if (mode.value === 'batch') { batch.render(); return; }
     const id = picker.select.value;
     const selected = picker.selected;
     const hasAccount = !!selected?.account;
@@ -135,6 +145,13 @@ export function mountExport(container: HTMLElement, data: FeatureDataService, co
   }
 
   function changed() { stopDownload(); update(); }
+  mode.onchange = () => {
+    stopDownload();
+    const multiple = mode.value === 'batch';
+    batch.setActive(multiple);
+    picker.setBatchMode(multiple);
+    update();
+  };
   kind.onchange = () => {
     if (localError) checkedLocal = undefined;
     changed(); void readCoverage();
@@ -162,11 +179,7 @@ export function mountExport(container: HTMLElement, data: FeatureDataService, co
         return;
       }
       const file = serializeExport(result.value, output);
-      const address = URL.createObjectURL(new Blob([file.source], { type: file.type }));
-      const link = doc.createElement('a');
-      link.href = address; link.download = file.filename;
-      doc.body.append(link); link.click(); link.remove();
-      setTimeout(() => URL.revokeObjectURL(address), 1_000);
+      downloadBlob(doc, new Blob([file.source], { type: file.type }), file.filename);
       report(status, '已生成 ' + file.filename + '。' + result.value.completeness);
     } catch {
       if (!ctrl.signal.aborted && !signal.aborted) report(status, full ? '完整对话导出失败，请重试或选择其他来源。' : '生成文件失败，请重试。', true);

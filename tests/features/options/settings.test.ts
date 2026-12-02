@@ -83,6 +83,23 @@ it('preserves edited text and a newer observed preference when an older write re
   ctrl.abort();
 });
 
+it('replaces the previous confirmation while a subsequent preference write is pending', async () => {
+  const first = { ...DEFAULT_SETTINGS, theme: 'dark' } as const;
+  let finish!: (result: { ok: true; value: TurnMapSettings }) => void;
+  const update = vi.fn<FeatureDataService['updateSettings']>()
+    .mockResolvedValueOnce({ ok: true, value: first }).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  const ctrl = new AbortController();
+  mountSettings(document.body, { updateSettings: update }, ctrl.signal)(DEFAULT_SETTINGS);
+  const theme = document.querySelector<HTMLSelectElement>('[aria-label="主题"]')!;
+  theme.value = 'dark'; theme.dispatchEvent(new Event('change'));
+  await vi.waitFor(() => expect(document.querySelector('[role=status]')!.textContent).toBe('设置已保存。'));
+  theme.value = 'light'; theme.dispatchEvent(new Event('change'));
+  expect(document.querySelector('[role=status]')!.textContent).toBe('正在保存设置…');
+  finish({ ok: true, value: { ...first, theme: 'light' } });
+  await vi.waitFor(() => expect(document.querySelector('[role=status]')!.textContent).toBe('设置已保存。'));
+  ctrl.abort();
+});
+
 it('parses a launch fragment as plain text and drops unknown roles and sections', () => {
   expect(pageTarget('#section=export&conversation=x&q=a%26b&role=assistant')).toEqual({
     section: 'export', context: { conversationId: 'x', query: 'a&b', role: 'assistant' },
