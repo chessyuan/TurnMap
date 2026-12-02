@@ -2,7 +2,7 @@ import { normalizeSettings, type FeatureDataService, type TurnMapSettings } from
 import { action, element, field, group, notice, option, problem, report } from './controls';
 
 type ChoiceKey = 'theme' | 'side' | 'messageRole' | 'density' | 'previewLength';
-type ToggleKey = 'railVisible' | 'previewEnabled';
+type ToggleKey = 'railVisible' | 'searchButtonVisible' | 'previewEnabled';
 
 /** The page supplies the committed initial settings and subsequent cross-window updates. */
 export function mountSettings(root: HTMLElement, data: Pick<FeatureDataService, 'updateSettings'>, signal: AbortSignal) {
@@ -37,6 +37,7 @@ export function mountSettings(root: HTMLElement, data: Pick<FeatureDataService, 
   select(appearance, 'theme', '主题', [['auto', '自动'], ['light', '浅色'], ['dark', '深色']]);
   select(appearance, 'side', '侧边位置', [['left', '左侧'], ['right', '右侧']]);
   select(appearance, 'messageRole', '显示消息', [['all', '用户和 AI'], ['user', '仅用户'], ['assistant', '仅 AI']]);
+  toggle(appearance, 'searchButtonVisible', '显示悬浮搜索按钮');
   toggle(reading, 'railVisible', '显示轨道');
   select(reading, 'density', '刻度密度', [['compact', '紧凑'], ['standard', '标准'], ['comfortable', '宽松']]);
   toggle(reading, 'previewEnabled', '显示预览卡片');
@@ -76,7 +77,7 @@ export function mountSettings(root: HTMLElement, data: Pick<FeatureDataService, 
     for (const [key, input] of inputs) {
       input.disabled = busy || !current || (key === 'previewLength' && !current.previewEnabled);
       if (!current) continue;
-      if (input instanceof HTMLInputElement) input.checked = current[key] === true;
+      if (input instanceof HTMLInputElement) input.checked = key === 'searchButtonVisible' ? current[key] !== false : current[key] === true;
       else input.value = String(current[key]);
     }
     for (const [key, input] of shortcutInputs) {
