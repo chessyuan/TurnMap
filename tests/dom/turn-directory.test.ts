@@ -41,7 +41,7 @@ it('cuts the old directory at the selected sibling, ignores the old cursor respo
   // A historical viewport that only shows the prefix cannot truncate the active suffix.
   d.observeSnapshot(view(older, 12));
   expect(d.has('user21')).toBe(true);
-  d.loadMore(); await settle(d);
+  await settle(d);
   expect(d.error).toBeTruthy();
   expect(d.has('user2')).toBe(false);
   d.loadMore(); await settle(d);
@@ -55,14 +55,67 @@ it('cuts the old directory at the selected sibling, ignores the old cursor respo
 
 it('replaces the first question while its original account page is pending', async () => {
   let finish!: (page: Result<DirectoryPage>) => void;
-  const d = new ConversationDirectory('c', 15, new AbortController().signal, () => new Promise(resolve => { finish = resolve; }));
-  d.start();
   const fresh = [item(7), item(7, 'assistant')];
+  const read = vi.fn<() => Promise<Result<DirectoryPage>>>()
+    .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; })).mockResolvedValueOnce(ok(fresh, null));
+  const d = new ConversationDirectory('c', 15, new AbortController().signal, read);
+  d.start();
   d.observeSnapshot(view(fresh, 1, { previousMessageId: 'user1', nextMessageId: 'user7', predecessorId: null }));
   finish(ok([item(1), item(2)], null));
   await settle(d);
   expect(ids(d)).toEqual(fresh.map(x => x.messageId));
   expect(d.messagesWith([item(1), item(2)])).toEqual(d.items);
+});
+
+it('keeps unknown pages of a new branch out of the visible directory until its cursor verifies a live descendant', async () => {
+  const read = vi.fn<() => Promise<Result<DirectoryPage>>>()
+    .mockResolvedValueOnce(ok([item(1), item(2)], null, 'old'))
+    .mockResolvedValueOnce(ok([item(9), item(10)], 'c9', 'new'))
+    .mockResolvedValueOnce(ok([item(7), item(8), item(9)], 'c7', 'new'))
+    .mockResolvedValueOnce(ok([item(5), item(6), item(7)], 'c5', 'new'))
+    .mockResolvedValueOnce(ok([item(0), item(5)], null, 'new'));
+  const d = new ConversationDirectory('c', 2, new AbortController().signal, read);
+  d.start(); await settle(d);
+  d.observeSnapshot(view([item(5), item(6)], 1, { previousMessageId: 'user1', nextMessageId: 'user5' }));
+  await settle(d);
+  expect(ids(d)).toEqual(['user5', 'user6']); expect(d.has('user10')).toBe(false);
+  d.loadMore(); await settle(d);
+  expect(ids(d)).toEqual(['user5', 'user6']);
+  d.loadMore(); await settle(d);
+  expect(d.error).toBeNull();
+  expect(ids(d)).toContain('user10');
+  d.loadMore(); await settle(d);
+  expect(ids(d)).toEqual(['user7','user8','user9','user10']);
+  d.loadMore(); await settle(d);
+  expect(ids(d)).toContain('user5');
+  d.loadMore(); await settle(d);
+  expect(ids(d)).toEqual(['user0','user5','user6','user7','user8','user9','user10']);
+  expect(read.mock.calls.map(call => (call as unknown[])[1])).toEqual([null, null, 'c9', 'c7', 'c5']);
+});
+
+it.each([true, false])('automatically restores the recent turns of a selected old branch (earlier fork previously loaded: %s)', async hadFork => {
+  const old = Array.from({ length: 10 }, (_, i) => item(i + 1));
+  let path = old, reads = 0;
+  const read = vi.fn(async (_id: string, before: string | null, size: number) => {
+    const end = before === null ? path.length : Number(before);
+    const first = reads++ === 0;
+    const start = hadFork && first ? 0 : Math.max(0, end - size);
+    return ok(path.slice(start, end), start ? String(start) : null, path.at(-1)!.messageId);
+  });
+  const d = new ConversationDirectory('c', 2, new AbortController().signal, read);
+  d.start(); await settle(d);
+  expect(ids(d)).toEqual(['user9','user10']);
+  path = [item(50)];
+  d.observeSnapshot(view(path, 1, { previousMessageId: 'user1', nextMessageId: 'user50' }));
+  await settle(d);
+  expect(ids(d)).toEqual(['user50']);
+  const beforeReturn = read.mock.calls.length;
+  path = old;
+  d.observeSnapshot(view([old[0]!], 2, { previousMessageId: 'user50', nextMessageId: 'user1' }));
+  await settle(d);
+  expect(d.error).toBeNull();
+  expect(ids(d)).toEqual(['user9','user10']);
+  expect(read.mock.calls.length - beforeReturn).toBe(hadFork ? 1 : 5);
 });
 
 it('slices oversized pages by questions, keeps their answers and uses spare rounds before another request', async () => {
