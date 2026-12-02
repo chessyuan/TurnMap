@@ -4,6 +4,8 @@ import { scrollContainer, visibleBounds } from './scroll';
 
 export interface Landing { element: Element; scroller: Element; top: number }
 
+const restoreWindowMs = 1500;
+
 export function listenForScrollIntent(doc: Document, onInput: (event: Event) => void, signal: AbortSignal) {
   const options = { capture: true, passive: true, signal };
   for (const type of ['wheel', 'touchmove', 'pointerdown']) doc.addEventListener(type, onInput, options);
@@ -20,7 +22,7 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
   let identityOwner: Element;
   let lastScroll: number;
   let lastExtent: number;
-  let previousLayout: { scroll: number; at: number } | undefined;
+  let previousLayouts: { scroll: number; at: number }[] = [];
   let checkIdentity = false;
   let frame = 0;
   let seeking = false;
@@ -42,8 +44,13 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
     view.cancelAnimationFrame(frame);
     frame = 0;
   }
+  function rememberOffset(scroll: number) {
+    const at = view.performance.now();
+    previousLayouts = previousLayouts.filter(layout => at - layout.at <= restoreWindowMs && Math.abs(layout.scroll - scroll) > 1);
+    previousLayouts.push({ scroll, at });
+  }
   function watch(next: Landing) {
-    if (landing.scroller !== next.scroller) previousLayout = undefined;
+    if (landing.scroller !== next.scroller) previousLayouts = [];
     landing = next;
     lastScroll = next.scroller.scrollTop;
     lastExtent = next.scroller.scrollHeight;
@@ -77,7 +84,7 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
     const inPlace = element.isConnected && rect.height > 0 && Math.abs(rect.top - top) <= 1 && visibleBounds(doc, element);
     const exact = inPlace && !checkIdentity ? element : find();
     if (inPlace && exact === element) {
-      if (Math.abs(scrollDelta) > 1) previousLayout = { scroll: previousScroll, at: view.performance.now() };
+      if (Math.abs(scrollDelta) > 1) rememberOffset(previousScroll);
       checkIdentity = false;
       return;
     }
@@ -86,13 +93,14 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
       if (Math.abs(drift) > 1) {
         const scrollOnly = exact === element && sameExtent && Math.abs(drift + scrollDelta) <= 1;
         if (scrollOnly) {
-          // A host can replay its pre-layout offset after the browser or TurnMap compensated.
-          // Accept one matching echo. An unrelated scrollbar or navigation takes ownership.
-          if (!previousLayout || view.performance.now() - previousLayout.at > 1500 ||
-              Math.abs(scroller.scrollTop - previousLayout.scroll) > 1) { stop(); return; }
-          previousLayout = undefined;
+          // A single host render can restore an offset from several measurements ago.
+          // Consume only a measured offset. Independent scrolling still takes ownership.
+          const now = view.performance.now();
+          const index = previousLayouts.findIndex(layout => now - layout.at <= restoreWindowMs && Math.abs(lastScroll - layout.scroll) <= 1);
+          if (index < 0) { stop(); return; }
+          previousLayouts.splice(index, 1);
         } else {
-          previousLayout = { scroll: previousScroll, at: view.performance.now() };
+          rememberOffset(previousScroll);
         }
         scroller.scrollTo({ top: scroller.scrollTop + drift, behavior: 'instant' });
       }

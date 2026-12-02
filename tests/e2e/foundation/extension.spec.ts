@@ -1,5 +1,6 @@
 import { expect, test } from '../../support/extension';
 import { DATA_VERSION } from '../../../src/background/database';
+import project from '../../../package.json' with { type: 'json' };
 
 const fixture = { contentType: 'text/html', body: '<!doctype html><title>TurnMap fixture</title><main></main>' };
 
@@ -30,13 +31,14 @@ test('loads the packaged worker, opens extension IndexedDB and mounts one Shadow
       const stores = Array.from(db.objectStoreNames);
       const tx = db.transaction(stores, 'readonly');
       const keys = Object.fromEntries(stores.map((name) => [name, tx.objectStore(name).keyPath]));
-      return { name: chrome.runtime.getManifest().name, protocol: location.protocol, keys };
+      const { name, version } = chrome.runtime.getManifest();
+      return { name, version, id: chrome.runtime.id, protocol: location.protocol, keys };
     } finally {
       db.close();
     }
   }, DATA_VERSION);
   expect(result).toMatchObject({
-    name: 'TurnMap', protocol: 'chrome-extension:',
+    name: 'TurnMap', version: project.version, protocol: 'chrome-extension:',
     keys: {
       conversations: 'conversationId',
       messages: ['conversationId', 'messageId'],
@@ -46,6 +48,11 @@ test('loads the packaged worker, opens extension IndexedDB and mounts one Shadow
       promptTemplates: 'id',
     },
   });
+  await page.goto('chrome://extensions/?id=' + result.id);
+  const details = page.locator('extensions-detail-view');
+  await expect(details.getByText(project.version, { exact: true })).toBeVisible();
+  await expect(details.getByText(result.id, { exact: true })).toBeVisible();
+  console.info('TurnMap verified in chrome://extensions:', result.version, result.id);
 });
 
 test('leaves an unrelated origin without an extension host', async ({ page }) => {

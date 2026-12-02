@@ -147,7 +147,7 @@ test('recovers an unmounted question that only reappears after scrolling to its 
   await expect.poll(async () => Math.abs(await topOfLastQuestion(page) - landing)).toBeLessThanOrEqual(2);
 });
 
-test('holds through a delayed host scroll restoration and releases on a conversation change', async ({ page }) => {
+test('holds through a delayed host scroll restoration across successive answer loads and releases on a conversation change', async ({ page }) => {
   const rail = await openThread(page);
   await rail.getByRole('option', { name: '提问 24，继续', exact: true }).click();
   await expect(page.locator('[data-message-id="q23"]')).toBeInViewport({ ratio: 1 });
@@ -160,6 +160,8 @@ test('holds through a delayed host scroll restoration and releases on a conversa
   });
   const drift = async () => Math.abs(await topOfLastQuestion(page) - landing);
   await expect.poll(drift).toBeLessThanOrEqual(2);
+  await page.locator('#a7').evaluate(el => { el.style.height = '6000px'; });
+  await expect.poll(drift).toBeLessThanOrEqual(2);
   await feed.evaluate((el, stale) => { el.scrollTop = stale; }, beforeHydration);
   await expect.poll(drift, { message: 'host replayed its stale pre-hydration offset' }).toBeLessThanOrEqual(2);
 
@@ -169,4 +171,56 @@ test('holds through a delayed host scroll restoration and releases on a conversa
   });
   await page.evaluate(() => new Promise(resolve => setTimeout(resolve, 250)));
   expect(await drift()).toBeGreaterThan(6000);
+});
+
+test('resumes the exact last question when the whole conversation root unmounts during hydration', async ({ page }) => {
+  const rail = await openThread(page);
+  await rail.getByRole('option', { name: '提问 24，继续', exact: true }).click();
+  const last = page.locator('[data-message-id="q23"]');
+  await expect(last).toBeInViewport({ ratio: 1 });
+  const landing = await topOfLastQuestion(page);
+  await page.locator('main').evaluate(async old => {
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const replacement = old.cloneNode(true) as HTMLElement;
+    replacement.querySelector<HTMLElement>('#a2')!.style.height = '12000px';
+    const marker = document.createComment('conversation loading');
+    old.replaceWith(marker);
+    await new Promise(resolve => setTimeout(resolve, 550));
+    marker.replaceWith(replacement);
+  });
+  await expect(last).toBeInViewport({ ratio: 1 });
+  await expect.poll(async () => Math.abs(await topOfLastQuestion(page) - landing)).toBeLessThanOrEqual(2);
+});
+
+test('keeps the last duplicate prompt while long paragraphs stream with native scroll anchoring', async ({ page }) => {
+  const rail = await openThread(page);
+  const feed = page.locator('#feed');
+  await feed.evaluate(el => {
+    el.style.overflowAnchor = 'auto';
+    const answer = document.createElement('div');
+    answer.dataset.messageId = 'streamed-answer';
+    answer.dataset.messageAuthorRole = 'assistant';
+    el.querySelector('#a9')!.append(answer);
+    // Let the text take its natural height as it wraps.
+    el.querySelector<HTMLElement>('#a9')!.style.height = 'auto';
+    el.addEventListener('scroll', () => {
+      el.dataset.landing = String(el.querySelector('[data-message-id="q23"]')!.getBoundingClientRect().top);
+      function appendParagraph() {
+        const part = document.createElement('p');
+        part.textContent = '这一段回答会随着内容载入逐行展开。'.repeat(80);
+        answer.append(part);
+        if (answer.children.length < 48) window.setTimeout(appendParagraph, 24);
+        else el.dataset.streamed = 'complete';
+      }
+      requestAnimationFrame(appendParagraph);
+    }, { once: true });
+  });
+  await rail.getByRole('option', { name: '提问 24，继续', exact: true }).click();
+  await expect(feed).toHaveAttribute('data-streamed', 'complete', { timeout: 10_000 });
+  const chars = await page.locator('[data-message-id="streamed-answer"]').evaluate(el => el.textContent!.length);
+  expect(chars).toBeGreaterThan(60_000);
+  const landing = Number(await feed.getAttribute('data-landing'));
+  expect(landing).toBeGreaterThan(0);
+  expect(landing).toBeLessThan(360);
+  await expect.poll(async () => Math.abs(await topOfLastQuestion(page) - landing)).toBeLessThanOrEqual(2);
 });

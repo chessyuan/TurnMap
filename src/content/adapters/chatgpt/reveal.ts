@@ -73,7 +73,7 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
   let seeker: IndexedScroll | undefined;
   let orderRequest: AbortController | undefined;
   let order: Result<readonly string[]> | undefined;
-  let aim: (Landing & { scrollTop: number; at: number }) | undefined;
+  let aim: (Landing & { scrollTop: number; extent: number; at: number }) | undefined;
   let shell: Element | undefined;
   let shellAt = 0;
   let lastMove = Date.now();
@@ -94,7 +94,11 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
       if (!active.ok) return active;
       if (inputAfterAim) return { ok: false, error: problem('ABORTED') };
       const root = conversationRoot(doc);
-      if (!root) return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
+      if (!root) {
+        if (!recovering && !aim && !shell && !seeker) return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
+        await pause(view, 64, signal);
+        continue;
+      }
       const exact = reader.find(root, target.messageId, target.headingId);
       const now = Date.now();
       if (exact) {
@@ -104,19 +108,26 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
           const scrollDelta = scroller.scrollTop - aim.scrollTop;
           // A moved viewport with an unchanged content offset is an independent scroll.
           // Correct layout shifts, but leave a reader who has already moved on in place.
-          if (Math.abs(scrollDelta) > 1 && Math.abs(top - aim.top + scrollDelta) <= 1) {
+          if (scroller.scrollHeight === aim.extent && Math.abs(scrollDelta) > 1 && Math.abs(top - aim.top + scrollDelta) <= 1) {
             userInputAt = now;
             return { ok: false, error: problem('ABORTED') };
           }
         }
-        if (aim?.element !== exact || aim.scroller !== scroller || Math.abs(top - aim.top) > 1) {
+        const verifying = aim !== undefined;
+        const displaced = !aim || aim.scroller !== scroller || Math.abs(top - aim.top) > 1;
+        if (displaced) {
           remember(scroller);
           alignMessage(doc, exact, scroller);
-          aim = { element: exact, scroller, top: exact.getBoundingClientRect().top, scrollTop: scroller.scrollTop, at: now };
-        } else if (visibleBounds(doc, exact)) {
+          aim = { element: exact, scroller, top: exact.getBoundingClientRect().top, scrollTop: scroller.scrollTop, extent: scroller.scrollHeight, at: now };
+        }
+        // Streaming can move the target on every sample. Verify the live ID at its corrected
+        // position and let the layout observer handle later frames without waiting for quiet.
+        if (verifying && visibleBounds(doc, exact) &&
+            (!displaced || reader.find(root, target.messageId, target.headingId) === exact)) {
           reached = true;
-          return { ok: true, value: { element: exact, scroller, top: aim.top } };
-        } else if (now - aim.at >= 400) return notRendered();
+          return { ok: true, value: { element: exact, scroller, top: exact.getBoundingClientRect().top } };
+        }
+        if (aim && now - aim.at >= 400) return notRendered();
         await pause(view, 64, signal);
         continue;
       }
@@ -170,7 +181,8 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
       await pause(view, 100, signal);
     }
     const active = boundPage(doc, target.conversationId, signal);
-    return active.ok ? notRendered() : active;
+    if (!active.ok) return active;
+    return conversationRoot(doc) ? notRendered() : { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
   } catch {
     return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
   } finally {

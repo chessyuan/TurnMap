@@ -144,3 +144,31 @@ it('yields to an independent scroll between aiming and checking the exact messag
   expect(feed.scrollTop).toBe(2300);
   expect(aim).toHaveBeenCalledOnce();
 });
+
+it('hands a verified landing to the anchor even while preceding text grows on every frame', async () => {
+  vi.useFakeTimers();
+  const feed = thread();
+  feed.style.overflowY = 'auto';
+  const row = turn('selected', '继续');
+  feed.append(row);
+  const body = row.firstElementChild!;
+  let offset = 1200;
+  Object.defineProperties(feed, {
+    clientHeight: { configurable: true, value: 240 }, scrollHeight: { configurable: true, get: () => offset + 6000 },
+  });
+  vi.spyOn(feed, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 0, 600, 240));
+  vi.spyOn(body, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, offset - feed.scrollTop, 300, 40));
+  vi.spyOn(body, 'scrollIntoView').mockImplementation(() => { feed.scrollTop = offset - 100; });
+  const input = controller();
+  const growth = setInterval(() => { offset += 12; }, 16);
+  try {
+    const jump = createChatGPTAdapter(document).reveal({ conversationId: 'example', messageId: 'selected' }, input.signal);
+    let completed = false;
+    void jump.then(result => { completed = result.ok; });
+    await vi.advanceTimersByTimeAsync(512);
+    expect(completed).toBe(true);
+  } finally {
+    clearInterval(growth);
+    input.abort();
+  }
+});

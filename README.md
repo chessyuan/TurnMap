@@ -8,7 +8,7 @@
 2. 在 Chrome 打开 `chrome://extensions`，开启「开发者模式」。
 3. 点击「加载已解压的扩展程序」，选择含 `manifest.json` 的目录，然后刷新 ChatGPT 页面。
 
-**更新时**，将新版文件覆盖到原安装目录，点击 TurnMap 的「重新加载」，再刷新 ChatGPT。沿用原目录即可保留收藏和设置。
+**更新时**，把 ZIP 根目录里的 `manifest.json` 和同级文件覆盖到最初加载 TurnMap 的目录。在 `chrome://extensions` 点击 TurnMap 的「重新加载」，核对详情页的版本号，再刷新已打开的 ChatGPT 对话。沿用原目录即可保留收藏和设置。
 
 ## 使用
 
