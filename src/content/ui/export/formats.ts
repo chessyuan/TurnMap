@@ -1,0 +1,67 @@
+import type { ExportDocument, ExportEntry } from './document';
+
+export type ExportFormat = 'markdown' | 'json' | 'html';
+const labels = { conversation: '已收录的整段对话', bookmarks: '收藏节点', topics: '主题', search: '搜索结果' };
+const html = (text: string) => text.replace(/[&<>"']/gu, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!);
+const line = (text: string) => text.replace(/[\r\n]+/gu, ' ');
+const md = (text: string) => html(line(text)).replace(/([\\*_[\]#|])/gu, '\\$1');
+
+function entryTitle(entry: ExportEntry) {
+  const role = entry.role === 'user' ? '用户' : entry.role === 'assistant' ? 'AI' : '已保存节点';
+  return [entry.ordinal === null ? '' : '第 ' + entry.ordinal + ' 条', role, entry.heading?.text].filter(Boolean).join(' · ');
+}
+
+function scopeTitle(doc: ExportDocument) {
+  return doc.scope.kind === 'search' ? '搜索结果 · ' + doc.scope.text +
+    (doc.scope.role ? ' · ' + (doc.scope.role === 'user' ? '用户' : 'AI') : '') : labels[doc.scope.kind];
+}
+
+function topicLine(doc: ExportDocument, ids: readonly string[]) {
+  const ordinals = new Map(doc.entries.map(entry => [entry.target.messageId, entry.ordinal]));
+  return ids.map(id => ordinals.get(id) ? '第 ' + ordinals.get(id) + ' 条' : id).join('、');
+}
+
+function markdown(doc: ExportDocument) {
+  const rows = ['# ' + md(doc.conversation.title || 'TurnMap 对话'), '', md(scopeTitle(doc)), '',
+    '导出时间 ' + doc.exportedAt + ' · 修订 ' + doc.coverage.revision, '', '**数据完整性**　' + doc.completeness];
+  for (const topic of doc.topics) rows.push('', '## 主题 · ' + md(topic.title), '', md(topicLine(doc, topic.messageIds) || '空主题'));
+  for (const entry of doc.entries) {
+    rows.push('', '## ' + md(entryTitle(entry)), '');
+    if (entry.bookmark?.note) rows.push('备注　' + md(entry.bookmark.note), '');
+    if (entry.bookmark?.tags?.length) rows.push('标签　' + entry.bookmark.tags.map(md).join('、'), '');
+    if (entry.hit) rows.push('匹配摘要　' + md(entry.hit.excerpt), '');
+    if (entry.state === 'streaming') rows.push('观测时仍在生成。', '');
+    rows.push(entry.text ?? '此目标的正文尚未收录或标题已改变。');
+  }
+  return rows.join('\n') + '\n';
+}
+
+function htmlDocument(doc: ExportDocument) {
+  const title = html(doc.conversation.title || 'TurnMap 对话');
+  const blocks = ['<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width,initial-scale=1">',
+    '<meta http-equiv="Content-Security-Policy" content="default-src &#39;none&#39;; style-src &#39;unsafe-inline&#39;">',
+    '<title>' + title + '</title><style>html{color-scheme:light dark}body{font:16px/1.65 system-ui,sans-serif;max-width:54rem;margin:auto;padding:2rem 1rem;overflow-wrap:anywhere}article{border-top:1px solid #8886;padding-block:1rem}.body{white-space:pre-wrap}small{opacity:.75}h1,h2{line-height:1.25}</style></head><body>',
+    '<h1>' + title + '</h1><p>' + html(scopeTitle(doc)) + '</p><small>' + html(doc.exportedAt) +
+      ' · 修订 ' + doc.coverage.revision + '</small><p><strong>数据完整性</strong>　' + html(doc.completeness) + '</p>'];
+  for (const topic of doc.topics) {
+    blocks.push('<section><h2>主题 · ' + html(topic.title) + '</h2><p>' + html(topicLine(doc, topic.messageIds) || '空主题') + '</p></section>');
+  }
+  for (const entry of doc.entries) {
+    blocks.push('<article><h2>' + html(entryTitle(entry)) + '</h2>');
+    if (entry.bookmark?.note) blocks.push('<p>备注　' + html(entry.bookmark.note) + '</p>');
+    if (entry.bookmark?.tags?.length) blocks.push('<p>标签　' + html(entry.bookmark.tags.join('、')) + '</p>');
+    if (entry.hit) blocks.push('<p>匹配摘要　' + html(entry.hit.excerpt) + '</p>');
+    if (entry.state === 'streaming') blocks.push('<p>观测时仍在生成。</p>');
+    blocks.push('<div class="body">' + html(entry.text ?? '此目标的正文尚未收录或标题已改变。') + '</div></article>');
+  }
+  return blocks.join('\n') + '</body></html>\n';
+}
+
+export function serializeExport(doc: ExportDocument, format: ExportFormat) {
+  const suffix = format === 'markdown' ? 'md' : format;
+  const type = format === 'markdown' ? 'text/markdown' : format === 'json' ? 'application/json' : 'text/html';
+  const source = format === 'json' ? JSON.stringify(doc, null, 2) + '\n' : format === 'html' ? htmlDocument(doc) : markdown(doc);
+  const base = (doc.conversation.title || doc.conversation.conversationId).replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/gu, '-').slice(0, 72).replace(/[. ]+$/u, '');
+  return { filename: 'TurnMap-' + (base || '对话') + '-' + doc.scope.kind + '.' + suffix, type: type + ';charset=utf-8', source };
+}
