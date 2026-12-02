@@ -1,12 +1,12 @@
-import type { ConversationId, MessageId, NavigationItem, NavigationService, MessageRepository } from '../../../shared';
+import { DEFAULT_SETTINGS, type ConversationId, type MessageId, type MessageRepository,
+  type NavigationItem, type NavigationService, type TurnMapSettings } from '../../../shared';
 import { createPreview } from '../preview';
 import { railStyles } from './styles';
 import { TickList } from './tick-list';
 
-export interface RailPreferences {
-  readonly side: 'left' | 'right';
+export interface RailPreferences extends Pick<TurnMapSettings,
+  'side' | 'theme' | 'messageRole' | 'density' | 'previewEnabled' | 'previewLength'> {
   readonly hidden: boolean;
-  readonly theme: 'auto' | 'light' | 'dark';
 }
 
 type RailServices = {
@@ -14,9 +14,7 @@ type RailServices = {
   readonly navigation: Pick<NavigationService, 'locate' | 'watchReading'>;
 };
 
-export interface RailOptions extends Partial<RailPreferences> {
-  readonly onPreferencesChange?: (preferences: RailPreferences) => void;
-}
+export type RailOptions = Partial<RailPreferences>;
 
 let nextRail = 0;
 
@@ -33,35 +31,19 @@ export function mountRail(
   style.textContent = railStyles;
   const nav = doc.createElement('nav');
   nav.className = 'tm-rail-nav';
-  nav.setAttribute('aria-label', '对话提问');
   const list = new TickList(doc, prefix);
   const preview = createPreview(doc, prefix + '-preview');
   const status = doc.createElement('div');
   status.className = 'tm-rail-status';
   status.setAttribute('role', 'status');
-  const tools = doc.createElement('div');
-  tools.className = 'tm-rail-tools';
-
-  function button(label: string, text: string) {
-    const node = doc.createElement('button');
-    node.type = 'button';
-    node.setAttribute('aria-label', label);
-    node.title = label;
-    node.textContent = text;
-    return node;
-  }
-  const sideButton = button('移到左侧', '↔');
-  const hideButton = button('隐藏提问刻度', '−');
-  const restore = button('显示提问刻度', '');
-  restore.className = 'tm-rail-restore';
-  tools.append(sideButton, hideButton);
-  nav.append(list.element, tools, restore);
+  nav.append(list.element);
   layer.append(style, nav, preview.element, status);
 
-  let prefs: RailPreferences = { side: options.side ?? 'right', hidden: options.hidden ?? false, theme: options.theme ?? 'auto' };
+  let prefs: RailPreferences = { ...DEFAULT_SETTINGS, hidden: !DEFAULT_SETTINGS.railVisible, ...options };
+  let indexedItems: readonly NavigationItem[] = [];
   let active: MessageId | null = null;
   let readingId: MessageId | null = null;
-  const promptForMessage = new Map<MessageId, MessageId>();
+  const tickForMessage = new Map<MessageId, MessageId>();
   let cursor: MessageId | null = null;
   let previewId: MessageId | null = null;
   let describedRow: Element | undefined;
@@ -97,9 +79,10 @@ export function mountRail(
   }
 
   function showPreview(item: NavigationItem) {
+    if (prefs.hidden || !prefs.previewEnabled) return;
     win.clearTimeout(previewTimer);
     previewId = item.messageId;
-    preview.show(item, list.indexOf(item.messageId) + 1, list.items.length);
+    preview.show(item, list.indexOf(item.messageId) + 1, list.items.length, prefs.previewLength);
     placePreview();
   }
 
@@ -113,7 +96,7 @@ export function mountRail(
   }
 
   function followReading() {
-    const id = readingId === null ? null : promptForMessage.get(readingId) ?? null;
+    const id = readingId === null ? null : tickForMessage.get(readingId) ?? null;
     if (id === active) return false;
     active = id;
     if (id !== null && cursor !== null && cursor !== id && list.element.matches(':focus-visible')) {
@@ -127,21 +110,60 @@ export function mountRail(
   function updateChrome() {
     layer.dataset.side = prefs.side;
     layer.dataset.theme = prefs.theme;
-    nav.hidden = list.items.length === 0;
-    list.element.hidden = tools.hidden = prefs.hidden;
-    restore.hidden = !prefs.hidden;
-    const label = prefs.side === 'right' ? '移到左侧' : '移到右侧';
-    sideButton.setAttribute('aria-label', label);
-    sideButton.title = label;
+    layer.dataset.density = prefs.density;
+    nav.hidden = prefs.hidden || list.items.length === 0;
+    status.hidden = prefs.hidden;
+    const answers = prefs.messageRole === 'assistant';
+    nav.setAttribute('aria-label', answers ? '对话回答' : '对话提问');
+    list.element.setAttribute('aria-label', answers ? 'AI 回答导航' : '提问导航');
+  }
+
+  function updateItems() {
+    const anchor = cursor ?? previewId ?? active;
+    const oldPosition = list.indexOf(anchor);
+    const role = prefs.messageRole === 'assistant' ? 'assistant' : 'user';
+    const ticks: NavigationItem[] = [];
+    let question: MessageId | null = null;
+    tickForMessage.clear();
+    for (const item of indexedItems) {
+      if (item.conversationId !== conversationId) continue;
+      if (item.role === role) {
+        ticks.push(item);
+        tickForMessage.set(item.messageId, item.messageId);
+        if (role === 'user') question = item.messageId;
+      } else if (question !== null) {
+        tickForMessage.set(item.messageId, question);
+      }
+    }
+    list.setItems(ticks);
+    if (list.indexOf(cursor) < 0) cursor = null;
+    updateChrome();
+    if (!followReading() && oldPosition !== list.indexOf(anchor)) list.ensureVisible(anchor);
+    render();
+    const shown = list.items[list.indexOf(previewId)];
+    if (shown) showPreview(shown);
   }
 
   function setPreferences(patch: Partial<RailPreferences>) {
     if (signal.aborted) return;
+    const previous = prefs;
     prefs = { ...prefs, ...patch };
+    const filterChanged = (previous.messageRole === 'assistant') !== (prefs.messageRole === 'assistant');
+    if (prefs.hidden || !prefs.previewEnabled || filterChanged) hidePreview();
+    if (prefs.hidden || filterChanged) {
+      cursor = null;
+      pending?.abort();
+      status.textContent = '';
+    }
+    if (filterChanged) {
+      updateItems();
+      return;
+    }
     updateChrome();
-    hidePreview();
-    list.ensureVisible(active);
+    if (prefs.density !== previous.density || prefs.hidden !== previous.hidden) list.ensureVisible(cursor ?? active);
     render();
+    const shown = list.items[list.indexOf(previewId)];
+    if (shown && prefs.previewLength !== previous.previewLength) showPreview(shown);
   }
 
   function announce(message: string) {
@@ -161,10 +183,11 @@ export function mountRail(
       const result = await services.navigation.locate({ conversationId, messageId: item.messageId }, operation.signal);
       if (operation.signal.aborted || signal.aborted || list.indexOf(item.messageId) < 0) return;
       if (!result.ok && result.error.code !== 'ABORTED') {
-        announce(result.error.code === 'NOT_RENDERED' ? '此提问尚未显示在对话中' : '暂时无法定位此提问');
+        const label = item.role === 'assistant' ? '回答' : '提问';
+        announce(result.error.code === 'NOT_RENDERED' ? '此' + label + '尚未显示在对话中' : '暂时无法定位此' + label);
       }
     } catch {
-      if (!operation.signal.aborted && !signal.aborted) announce('暂时无法定位此提问');
+      if (!operation.signal.aborted && !signal.aborted) announce('暂时无法定位此消息');
     } finally {
       if (pending === operation) pending = null;
     }
@@ -231,56 +254,22 @@ export function mountRail(
     if (event.key === 'Escape' && !preview.element.hidden) hidePreview();
   }, { signal });
 
-  sideButton.addEventListener('click', () => {
-    setPreferences({ side: prefs.side === 'right' ? 'left' : 'right' });
-    options.onPreferencesChange?.(prefs);
-  }, { signal });
-  hideButton.addEventListener('click', () => {
-    setPreferences({ hidden: true });
-    restore.focus({ preventScroll: true });
-    options.onPreferencesChange?.(prefs);
-  }, { signal });
-  restore.addEventListener('click', () => {
-    setPreferences({ hidden: false });
-    list.element.focus({ preventScroll: true });
-    options.onPreferencesChange?.(prefs);
-  }, { signal });
-
   async function watchIndex() {
     try {
       for await (const result of services.repository.watchIndex(conversationId, signal)) {
         if (signal.aborted) break;
         if (!result.ok) {
-          if (result.error.code !== 'ABORTED') announce('暂时无法读取提问索引');
+          if (result.error.code !== 'ABORTED') announce('暂时无法读取消息索引');
           break;
         }
         const index = result.value;
         if (index && (index.conversationId !== conversationId || index.revision <= revision)) continue;
-        if (!index && revision) continue;
         revision = index?.revision ?? 0;
-        const anchor = cursor ?? previewId ?? active;
-        const oldPosition = list.indexOf(anchor);
-        const prompts: NavigationItem[] = [];
-        let owner: MessageId | null = null;
-        promptForMessage.clear();
-        for (const item of index?.items ?? []) {
-          if (item.conversationId !== conversationId) continue;
-          if (item.role === 'user') {
-            prompts.push(item);
-            owner = item.messageId;
-          }
-          if (owner !== null) promptForMessage.set(item.messageId, owner);
-        }
-        list.setItems(prompts);
-        if (list.indexOf(cursor) < 0) cursor = null;
-        updateChrome();
-        if (!followReading() && oldPosition !== list.indexOf(anchor)) list.ensureVisible(anchor);
-        render();
-        const shown = list.items[list.indexOf(previewId)];
-        if (shown) showPreview(shown);
+        indexedItems = index?.items ?? [];
+        updateItems();
       }
     } catch {
-      if (!signal.aborted) announce('暂时无法读取提问索引');
+      if (!signal.aborted) announce('暂时无法读取消息索引');
     }
   }
 
@@ -324,7 +313,8 @@ export function mountRail(
       win.cancelAnimationFrame(frame);
       win.clearTimeout(previewTimer);
       win.clearTimeout(statusTimer);
-      promptForMessage.clear();
+      indexedItems = [];
+      tickForMessage.clear();
       list.setItems([]);
       list.render(null, null);
       layer.remove();

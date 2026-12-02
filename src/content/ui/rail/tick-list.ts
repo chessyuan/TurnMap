@@ -1,6 +1,6 @@
 import type { MessageId, NavigationItem } from '../../../shared';
 
-/** The scroll extent represents every question. Only rows near the viewport get elements. */
+/** The scroll extent represents every filtered message. Only nearby rows get elements. */
 export class TickList {
   readonly element: HTMLDivElement;
   private readonly space: HTMLDivElement;
@@ -14,7 +14,6 @@ export class TickList {
     this.element.className = 'tm-rail-window';
     this.element.tabIndex = 0;
     this.element.setAttribute('role', 'listbox');
-    this.element.setAttribute('aria-label', '提问导航');
     this.element.setAttribute('aria-orientation', 'vertical');
     this.space = doc.createElement('div');
     this.space.className = 'tm-rail-space';
@@ -92,7 +91,8 @@ export class TickList {
         this.rows.set(i, row);
       }
       if (needsLabel) {
-        row.setAttribute('aria-label', '提问 ' + (i + 1) + (item.preview ? '，' + item.preview : ''));
+        const label = item.role === 'assistant' ? 'AI 回答' : '提问';
+        row.setAttribute('aria-label', label + ' ' + (i + 1) + (item.preview ? '，' + item.preview : ''));
         row.setAttribute('aria-setsize', String(this.items.length));
       }
       const current = item.messageId === active;

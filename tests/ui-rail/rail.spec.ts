@@ -84,7 +84,7 @@ for (const count of [10, 100, 500, 1000]) {
   });
 }
 
-test('keyboard exploration, confirmed navigation, side switching and hide/restore', async ({ page }) => {
+test('retains keyboard navigation and applies side and visibility from settings', async ({ page }) => {
   await start(page, 1000);
   const viewport = list(page);
   await viewport.focus();
@@ -105,20 +105,80 @@ test('keyboard exploration, confirmed navigation, side switching and hide/restor
   await expect(tip(page)).toBeHidden();
   await viewport.press('Space');
   await expect.poll(() => page.evaluate(() => window.railFixture.calls.at(-1)?.messageId)).toBe('msg-1');
-  await viewport.press('Tab');
-  const side = page.getByRole('button', { name: '移到左侧' });
-  await expect(side).toBeFocused();
-  await side.press('Enter');
+  await page.evaluate(() => window.railFixture.readAt(120));
+  await expect(option(page, 121)).toHaveAttribute('aria-current', 'location');
+  const buttons = page.locator('.tm-rail-layer button');
+  await expect(buttons).toHaveCount(0);
+  await page.evaluate(() => window.railFixture.setPreferences({ side: 'left' }));
   expect((await viewport.boundingBox())!.x).toBeLessThan(20);
-  await page.getByRole('button', { name: '隐藏提问刻度' }).click();
+  await page.evaluate(() => window.railFixture.setPreferences({ hidden: true }));
   await expect(viewport).toBeHidden();
-  const restore = page.getByRole('button', { name: '显示提问刻度' });
-  await expect(restore).toBeFocused();
-  await restore.press('Enter');
-  await expect(viewport).toBeFocused();
-  expect(await page.evaluate(() => window.railFixture.preferences.map((p) => [p.side, p.hidden]))).toEqual([
-    ['left', false], ['left', true], ['left', false],
-  ]);
+  await expect(page.getByRole('navigation', { name: '对话提问' })).toHaveCount(0);
+  await expect(tip(page)).toBeHidden();
+  await expect(buttons).toHaveCount(0);
+  await page.evaluate(() => window.railFixture.reportReading({ conversationId: 'rail-fixture', messageId: 'msg-721' }));
+  await page.evaluate(() => window.railFixture.setPreferences({ hidden: false, messageRole: 'user', density: 'comfortable' }));
+  await expect(viewport).toBeVisible();
+  await expect(option(page, 722)).toHaveAttribute('aria-current', 'location');
+  await expect(option(page, 722)).toBeInViewport({ ratio: 0.99 });
+});
+
+test('density changes the measured pitch, virtualized window and keyboard page size', async ({ page }) => {
+  await start(page, 1000);
+  const viewport = list(page);
+  await viewport.focus();
+  const heights: number[] = [];
+  for (const density of ['compact', 'standard', 'comfortable'] as const) {
+    await page.evaluate(value => window.railFixture.setPreferences({ density: value }), density);
+    await viewport.press('Home');
+    const pitch = (await option(page, 1).boundingBox())!.height;
+    const pageRows = Math.floor(await viewport.evaluate(el => el.clientHeight) / pitch);
+    heights.push(pitch);
+    expect(await ticks(page).count()).toBeLessThanOrEqual(pageRows + 5);
+    await viewport.press('PageDown');
+    await expect(viewport).toHaveAttribute('aria-activedescendant', new RegExp('-option-' + pageRows + '$'));
+    await expect(option(page, pageRows + 1)).toBeInViewport({ ratio: 0.99 });
+    await viewport.press('End');
+    await expect(option(page, 1000)).toBeInViewport({ ratio: 0.99 });
+  }
+  expect(heights[0]).toBeLessThan(heights[1]!);
+  expect(heights[1]).toBeLessThan(heights[2]!);
+});
+
+test('assistant filtering uses answer targets and updates the visible preview from settings', async ({ page }) => {
+  await start(page, 10, true);
+  const long = '🧪'.repeat(119) + '尾';
+  await page.evaluate(text => {
+    const f = window.railFixture;
+    f.publish(f.messages.map(m => m.messageId === 'msg-1' ? { ...m, preview: text } : m));
+    f.setPreferences({ messageRole: 'assistant', previewLength: 'short' });
+  }, long);
+  const answers = page.getByRole('listbox', { name: 'AI 回答导航' });
+  const first = answers.getByRole('option', { name: /^AI 回答 1，🧪/ });
+  await expect(first).toHaveAttribute('aria-setsize', '5');
+  await page.evaluate(() => window.railFixture.reportReading({ conversationId: 'rail-fixture', messageId: 'msg-1', headingId: 'part' }));
+  await expect(first).toHaveAttribute('aria-current', 'location');
+  await first.hover();
+  const text = tip(page).locator('.tm-rail-preview-text');
+  await expect(tip(page)).toContainText('AI 回答 1 / 5');
+  await expect(text).toHaveText('🧪'.repeat(35) + '…');
+  await page.evaluate(() => window.railFixture.setPreferences({ previewLength: 'standard' }));
+  await expect(text).toHaveText('🧪'.repeat(79) + '…');
+  await page.evaluate(() => window.railFixture.setPreferences({ previewLength: 'long' }));
+  await expect(text).toHaveText(long);
+  await page.evaluate(() => window.railFixture.setPreferences({ previewEnabled: false }));
+  await expect(tip(page)).toBeHidden();
+  await expect(first).not.toHaveAttribute('aria-describedby', /./);
+  await answers.focus();
+  await answers.press('ArrowDown');
+  await expect(tip(page)).toBeHidden();
+  await first.click();
+  await expect.poll(() => page.evaluate(() => window.railFixture.calls.at(-1)?.messageId)).toBe('msg-1');
+  await page.evaluate(() => window.railFixture.setPreferences({ messageRole: 'user', previewEnabled: true }));
+  await expect(list(page).getByRole('option').first()).toHaveAccessibleName(/^提问 1，/);
+  await expect(option(page, 1)).toHaveAttribute('aria-current', 'location');
+  await option(page, 2).hover();
+  await expect(tip(page)).toContainText('提问 2 / 5');
 });
 
 test('preview stays inside a narrow viewport on both sides and follows the page theme', async ({ page }, info) => {
@@ -160,6 +220,37 @@ test('preview stays inside a narrow viewport on both sides and follows the page 
   const darkPath = info.outputPath('rail-dark-left.png');
   await page.screenshot({ path: darkPath });
   await info.attach('rail-dark-left', { path: darkPath, contentType: 'image/png' });
+  const darkColor = await tip(page).evaluate(el => getComputedStyle(el).backgroundColor);
+  await page.evaluate(() => window.railFixture.setPreferences({ theme: 'light' }));
+  await expect(tip(page)).toHaveCSS('background-color', lightColor);
+  await page.evaluate(() => {
+    document.documentElement.classList.replace('dark', 'light');
+    window.railFixture.setPreferences({ theme: 'dark' });
+  });
+  await expect(tip(page)).toHaveCSS('background-color', darkColor);
+});
+
+test('compact touch targets stay tappable on a narrow screen without opening a hover card', async ({ page, context }) => {
+  const devtools = await context.newCDPSession(page);
+  try {
+    await devtools.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await page.setViewportSize({ width: 320, height: 568 });
+    await start(page, 10, true);
+    await page.evaluate(() => window.railFixture.setPreferences({ density: 'compact', side: 'left', messageRole: 'assistant' }));
+    expect(await page.evaluate(() => matchMedia('(pointer: coarse)').matches)).toBe(true);
+    const answer = page.getByRole('option', { name: /^AI 回答 2，/ });
+    const box = (await answer.boundingBox())!;
+    expect(box.height).toBeGreaterThanOrEqual(24);
+    await devtools.send('Input.dispatchTouchEvent', {
+      type: 'touchStart', touchPoints: [{ x: box.x + box.width / 2, y: box.y + box.height / 2 }],
+    });
+    await devtools.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await expect.poll(() => page.evaluate(() => window.railFixture.calls.at(-1)?.messageId)).toBe('msg-3');
+    await expect(tip(page)).toBeHidden();
+    await expect(page.locator('.tm-rail-layer button')).toHaveCount(0);
+  } finally {
+    await devtools.detach();
+  }
 });
 
 test('failed and superseded requests preserve the reading position, abort releases the subscription', async ({ page }) => {
@@ -195,9 +286,11 @@ test('index revisions keep message identity, render preview text safely and isol
   await expect(ticks(page).first()).toHaveAttribute('aria-setsize', '11');
   await page.evaluate(() => window.railFixture.publish(window.railFixture.messages, 'rail-fixture', 1));
   await expect(ticks(page).first()).toHaveAttribute('aria-setsize', '11');
-  await page.evaluate(() => window.railFixture.publish([]));
+  await page.evaluate(() => window.railFixture.publish(null));
   await expect(list(page)).toBeHidden();
   await expect(tip(page)).toBeHidden();
+  await page.evaluate(() => window.railFixture.publish(window.railFixture.messages, 'rail-fixture', 1));
+  await expect(ticks(page).first()).toHaveAttribute('aria-setsize', '10');
 });
 
 test('reading before indexing, headings, unknown targets and shared-stream clearing', async ({ page }) => {

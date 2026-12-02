@@ -1,4 +1,6 @@
-import type { NavigationItem } from '../../../shared';
+import type { NavigationItem, TurnMapSettings } from '../../../shared';
+
+const lengths = { short: 36, standard: 80, long: 120 } as const;
 
 export function createPreview(doc: Document, id: string) {
   const element = doc.createElement('div');
@@ -15,9 +17,13 @@ export function createPreview(doc: Document, id: string) {
 
   return {
     element,
-    show(item: NavigationItem, ordinal: number, total: number) {
-      position.textContent = '提问 ' + ordinal + ' / ' + total;
-      text.textContent = item.preview || '此提问暂无文本预览';
+    show(item: NavigationItem, ordinal: number, total: number, length: TurnMapSettings['previewLength']) {
+      const label = item.role === 'assistant' ? 'AI 回答' : '提问';
+      position.textContent = label + ' ' + ordinal + ' / ' + total;
+      const preview = Array.from(item.preview);
+      const limit = lengths[length];
+      text.textContent = preview.length > limit ? preview.slice(0, limit - 1).join('') + '…' : item.preview || '暂无文本预览';
+      element.dataset.length = length;
       element.hidden = false;
     },
     place(anchor: DOMRect, side: 'left' | 'right') {
