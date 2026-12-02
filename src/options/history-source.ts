@@ -1,27 +1,34 @@
-import type { ConversationHistorySource, ConversationMetadata, HistoryTranscript, Result } from '../shared';
+import type { ConversationHistorySource, ConversationMetadata, HistoryCatalog, HistoryTranscript, Result } from '../shared';
 import { failure, HISTORY_PORT, HISTORY_PROBE, type HistoryCall } from '../entrypoints/protocol';
 import { createFileHistory } from './history-archive';
 
 const cancelled = () => failure('ABORTED', '已取消读取历史。');
-const noChat = () => failure('UNAVAILABLE', '请在同一浏览器窗口打开已登录的 ChatGPT，再刷新账号对话。也可以读取官方导出的会话 JSON。');
+const noChat = (bound = false) => failure('UNAVAILABLE', bound
+  ? '打开这个小窗的 ChatGPT 页面已关闭或无法连接。请在原应用或聊天页刷新后重新打开插件，也可以读取官方导出文件。'
+  : '请在此浏览器的应用窗口或标签页打开 ChatGPT。如果应用已打开，请刷新原页面，再刷新账号目录。也可以读取官方导出文件。');
 
-async function findChat(): Promise<number | undefined> {
+async function findChat(source?: number): Promise<number | undefined> {
   const current = await chrome.tabs.getCurrent();
+  const incognito = current?.incognito ?? chrome.extension.inIncognitoContext;
   const probe = async (id: number) => {
     try { return await chrome.tabs.sendMessage(id, HISTORY_PROBE, { frameId: 0 }) === HISTORY_PORT; }
     catch { return false; }
   };
-  // Keep a contextual export bound to its originating chat, including its workspace.
+  if (source !== undefined) {
+    const tab = await chrome.tabs.get(source).catch(() => undefined);
+    return tab && tab.incognito === incognito && await probe(source) ? source : undefined;
+  }
   if (current?.openerTabId !== undefined && await probe(current.openerTabId)) return current.openerTabId;
-  const candidates = await chrome.tabs.query(current ? { windowId: current.windowId } : { currentWindow: true });
-  candidates.sort((a, b) => (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
+  const candidates = (await chrome.tabs.query({})).filter(tab => tab.incognito === incognito);
+  candidates.sort((a, b) => Number(b.windowId === current?.windowId) - Number(a.windowId === current?.windowId)
+    || (b.lastAccessed ?? 0) - (a.lastAccessed ?? 0));
   for (const tab of candidates) {
     if (tab.id !== undefined && tab.id !== current?.id && !tab.discarded && await probe(tab.id)) return tab.id;
   }
   return undefined;
 }
 
-function request<T>(tabId: number, call: HistoryCall, signal: AbortSignal): Promise<Result<T>> {
+function request<T>(tabId: number, call: HistoryCall, signal: AbortSignal, bound: boolean): Promise<Result<T>> {
   if (signal.aborted) return Promise.resolve(cancelled());
   return new Promise(resolve => {
     const port = chrome.tabs.connect(tabId, { name: HISTORY_PORT, frameId: 0 });
@@ -36,7 +43,7 @@ function request<T>(tabId: number, call: HistoryCall, signal: AbortSignal): Prom
     }
     const abort = () => finish(cancelled());
     signal.addEventListener('abort', abort, { once: true });
-    port.onDisconnect.addListener(() => { void chrome.runtime.lastError; finish(noChat()); });
+    port.onDisconnect.addListener(() => { void chrome.runtime.lastError; finish(noChat(bound)); });
     port.onMessage.addListener((part: { done?: boolean; text?: string }) => {
       if (typeof part?.text === 'string') { parts.push(part.text); return; }
       if (part?.done) {
@@ -47,26 +54,29 @@ function request<T>(tabId: number, call: HistoryCall, signal: AbortSignal): Prom
       }
       finish(failure('UNAVAILABLE', '会话数据传输不完整，请重试。'));
     });
-    try { port.postMessage(call); } catch { finish(noChat()); }
+    try { port.postMessage(call); } catch { finish(noChat(bound)); }
   });
 }
 
 export function createOptionsHistory(): ConversationHistorySource {
   const archive = createFileHistory();
+  const provided = new URLSearchParams(location.search).get('sourceTab');
+  const source = provided !== null && /^\d+$/u.test(provided) && Number.isSafeInteger(Number(provided)) ? Number(provided) : undefined;
   let chat: number | undefined;
   async function account<T>(call: HistoryCall, signal: AbortSignal): Promise<Result<T>> {
     try {
       if (signal.aborted) return cancelled();
-      chat ??= await findChat();
+      chat ??= await findChat(source);
       if (signal.aborted) return cancelled();
-      if (chat === undefined) return noChat();
-      const result = await request<T>(chat, call, signal);
-      if (!result.ok && result.error.code === 'UNAVAILABLE' && call.method === 'list') chat = undefined;
+      if (chat === undefined) return noChat(source !== undefined);
+      const result = await request<T>(chat, call, signal, source !== undefined);
+      if (!result.ok && result.error.code === 'UNAVAILABLE') chat = undefined;
       return result;
-    } catch { return signal.aborted ? cancelled() : noChat(); }
+    } catch { return signal.aborted ? cancelled() : noChat(source !== undefined); }
   }
   return {
     list: signal => account<readonly ConversationMetadata[]>({ method: 'list' }, signal),
+    listCatalog: signal => account<HistoryCatalog>({ method: 'catalog' }, signal),
     read: (conversationId, signal, source) => source === 'archive' || (source === undefined && archive.has(conversationId))
       ? archive.read(conversationId, signal) : account<HistoryTranscript>({ method: 'read', conversationId }, signal),
     listFiles: archive.list,

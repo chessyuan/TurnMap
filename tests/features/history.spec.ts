@@ -1,6 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { TextWriter, Uint8ArrayReader, ZipReader } from '@zip.js/zip.js/lib/zip-core-native.js';
+import { TextReader, TextWriter, Uint8ArrayReader, Uint8ArrayWriter, ZipReader, ZipWriter } from '@zip.js/zip.js/lib/zip-core-native.js';
 import type { Page } from '@playwright/test';
 import { expect, test } from '../support/extension';
 import { button, conversationId, openConversation } from '../e2e/integration/conversation';
@@ -107,7 +107,7 @@ test('an official-format archive stays selectable across sections and restores a
       name: 'conversations-00' + i + '.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify([chat])),
     }));
     await options.getByText('从官方导出文件读取', { exact: true }).click();
-    await field(options, '选择官方导出 JSON').setInputFiles(files);
+    await field(options, '选择官方导出 ZIP 或 JSON').setInputFiles(files);
     await field(options, '导出会话').selectOption(old);
     await field(options, '文件格式').selectOption('json');
     const json = JSON.parse(await downloadText(options));
@@ -116,6 +116,45 @@ test('an official-format archive stays selectable across sections and restores a
     await options.getByRole('link', { name: '数据管理', exact: true }).click();
     await field(options, '目标对话').selectOption(old);
     await expect(button(options, '清理当前对话索引')).toBeDisabled();
+  } finally { await options.close(); }
+});
+
+test('keeps account and local targets across moving totals and a denied project, then exports an unlisted chat by link', async ({ page }) => {
+  const local = conversationId(), early = conversationId(), shared = conversationId(), older = conversationId(), linked = conversationId();
+  await openConversation(page, local);
+  await page.route('https://chatgpt.com/api/auth/session', route => route.fulfill({ json: { accessToken: 'test-session' } }));
+  await page.route('https://chatgpt.com/backend-api/conversations?*', route => {
+    const params = new URL(route.request().url()).searchParams;
+    const offset = Number(params.get('offset'));
+    const archived = params.get('is_archived') === 'true';
+    const rows = archived ? [] : offset === 0 ? [early, shared] : [shared, older];
+    return route.fulfill({ json: { items: rows.map(id => ({ id, title: id })), offset, limit: 2,
+      total: archived || offset > 0 ? 91 : 93, has_more: !archived && offset === 0 } });
+  });
+  await page.route('https://chatgpt.com/backend-api/gizmos/snorlax/sidebar*', route => route.fulfill({ json: {
+    items: [{ gizmo: { gizmo: { id: 'g-p-unavailable', name: '受限项目' } } }], cursor: null } }));
+  await page.route('https://chatgpt.com/backend-api/gizmos/g-p-unavailable/conversations?*', route => route.fulfill({ status: 403 }));
+  let reads = 0;
+  await page.route('https://chatgpt.com/backend-api/conversation/' + linked, route => {
+    reads++;
+    return route.fulfill({ json: history(linked, 6) });
+  });
+  const options = await openExport(page);
+  try {
+    const picker = field(options, '导出会话');
+    for (const id of [early, older, local, shared]) await expect(picker.locator('option[value="' + id + '"]')).toHaveCount(1);
+    await expect(options.getByRole('status').filter({ hasText: /账号已找到.*部分目录/u })).toBeVisible();
+    await expect(picker.locator('option[value="' + linked + '"]')).toHaveCount(0);
+    await options.getByText('通过 ChatGPT 对话链接选择', { exact: true }).click();
+    await field(options, 'ChatGPT 对话链接').fill('https://chatgpt.com/c/' + linked);
+    await button(options, '验证并选择对话').click();
+    await expect(picker).toHaveValue(linked);
+    await field(options, '文件格式').selectOption('json');
+    const doc = JSON.parse(await downloadText(options));
+    expect(doc.conversation.conversationId).toBe(linked);
+    expect(doc.history).toMatchObject({ userCount: 6, assistantCount: 6 });
+    expect(doc.entries.at(-1).text).toBe('回答 6');
+    expect(reads).toBe(1);
   } finally { await options.close(); }
 });
 
@@ -129,7 +168,7 @@ test('downloads the public Seoul archive with each original question and respons
   const options = await openExport(page);
   try {
     await options.getByText('从官方导出文件读取', { exact: true }).click();
-    await field(options, '选择官方导出 JSON').setInputFiles(sample!);
+    await field(options, '选择官方导出 ZIP 或 JSON').setInputFiles(sample!);
     await field(options, '导出会话').selectOption(raw.id);
     await field(options, '文件格式').selectOption('json');
     const doc = JSON.parse(await downloadText(options));
@@ -180,7 +219,7 @@ test('manually selects across filters and downloads every conversation in one ZI
   const options = await openExport(page);
   try {
     await options.getByText('从官方导出文件读取', { exact: true }).click();
-    await field(options, '选择官方导出 JSON').setInputFiles({
+    await field(options, '选择官方导出 ZIP 或 JSON').setInputFiles({
       name: 'conversations.json', mimeType: 'application/json', buffer: Buffer.from(JSON.stringify(chats)),
     });
     await field(options, '导出方式').selectOption('batch');
@@ -241,7 +280,17 @@ test('downloads six published archives in one ZIP with all 26 public messages id
   const options = await openExport(page);
   try {
     await options.getByText('从官方导出文件读取', { exact: true }).click();
-    await field(options, '选择官方导出 JSON').setInputFiles(Object.keys(sampleIds).map(name => join(directory!, name + '.json')));
+    const inner = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+    for (const [i, name] of Object.keys(sampleIds).entries()) {
+      const raw = await readFile(join(directory!, name + '.json'), 'utf8');
+      await inner.add('part/conversations-' + String(i).padStart(3, '0') + '.json', new TextReader('[' + raw + ']'));
+    }
+    const outer = new ZipWriter(new Uint8ArrayWriter(), { useWebWorkers: false });
+    await outer.add('Conversations__part-001.zip', new Uint8ArrayReader(await inner.close()));
+    await outer.add('user.json', new TextReader('{}'));
+    await field(options, '选择官方导出 ZIP 或 JSON').setInputFiles({
+      name: 'ChatGPT-export.zip', mimeType: 'application/zip', buffer: Buffer.from(await outer.close()),
+    });
     await field(options, '导出方式').selectOption('batch');
     await field(options, '文件格式').selectOption('json');
     const expected = new Map<string, string[][]>();

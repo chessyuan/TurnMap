@@ -11,3 +11,9 @@
 | scroll · `155bb0d` | React hook 选择 ChatGPT、Claude 或 Gemini provider 并管理 DOM 观察器。ChatGPT provider 从 turn/message 属性取 ID，React 根挂在 Shadow DOM 内。TurnMap 保留单平台端口，把观察器清理纳入取消契约。[provider](https://github.com/asker-kurtelli/scroll/blob/155bb0ddf83d14b7dfdc9e90d3158bc6dddbbd0f/src/providers/chatgpt.ts) · [生命周期](https://github.com/asker-kurtelli/scroll/blob/155bb0ddf83d14b7dfdc9e90d3158bc6dddbbd0f/src/hooks/useChatTurns.ts) · [宿主](https://github.com/asker-kurtelli/scroll/blob/155bb0ddf83d14b7dfdc9e90d3158bc6dddbbd0f/src/main.tsx) | MIT。复用时保留许可声明。[LICENSE](https://github.com/asker-kurtelli/scroll/blob/155bb0ddf83d14b7dfdc9e90d3158bc6dddbbd0f/LICENSE) |
 
 本次基线使用独立编写的代码与测试夹具。站点选择器集中在 A，持久化与版本通知归 B，搜索和历史预算归 C，焦点与面板展示归 D。上游代码体现的是各仓库在所列提交时的实现，TurnMap 对真实站点的兼容性需要单独验收。
+
+## 账号目录和官方导入案例
+
+2026-12-02，在修改 0.2.1 前对照了两种公开的账号历史导出实现。c4nc 分别翻普通和归档目录，项目从数字游标起读。Olyno 对普通目录按 offset 翻页，对项目跟随 `has_more` 和 `next_cursor`，单段正文可按会话 ID 单独读取。两者均未要求翻页期间总数恒定。TurnMap 在旧版上重现了总数变化、重复项和数字游标导致整份目录丢失，再分别加入回归用例。[c4nc 的目录实现](https://gist.github.com/c4nc/c7f2e79adc5c9d70adf10af9cdd1f8c6) · [Olyno 的目录和单段读取](https://gist.github.com/Olyno/caf964facacbd4ae5524da56de1d7637)
+
+官方数据导出以 ZIP 交付。`openai_export_parser` 记录了直接存放 `conversations.json`、编号 JSON 分卷和外层封装 Conversations 子包等结构。TurnMap 在用户选取的文件中查找会话分卷，读取和校验均在本机完成。[OpenAI 数据导出说明](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data) · [openai_export_parser 的格式说明](https://github.com/temnoon/openai_export_parser#supported-formats)

@@ -19,7 +19,8 @@ export function registerHistoryPort() {
       port.onMessage.removeListener(run);
       const source = createAccountHistory();
       try {
-        const result = call?.method === 'list' ? await source.list(life.signal) :
+        const result = call?.method === 'catalog' && source.listCatalog ? await source.listCatalog(life.signal) :
+          call?.method === 'list' ? await source.list(life.signal) :
           call?.method === 'read' && typeof call.conversationId === 'string' ? await source.read(call.conversationId, life.signal) :
             failure('INVALID_INPUT', '无法识别此历史请求。');
         if (life.signal.aborted) return;

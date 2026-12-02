@@ -1,6 +1,7 @@
 import type { ConversationMetadata, HistoryTranscript, Result } from '../shared';
 import { parseHistoryTranscript } from '../content/adapters/chatgpt/account-history';
 import { failure } from '../entrypoints/protocol';
+import { ArchiveInputError, conversationShards } from './history-zip';
 
 interface ArchiveEntry {
   metadata: ConversationMetadata;
@@ -9,11 +10,11 @@ interface ArchiveEntry {
 }
 
 const cancelled = () => failure('ABORTED', '已取消读取文件。');
-const invalid = () => failure('INVALID_INPUT', '请选取解压后的 ChatGPT 会话 JSON 文件。可以同时选择多个分卷。');
+const invalid = () => failure('INVALID_INPUT', '请选择 ChatGPT 官方导出 ZIP 或其中的 conversations JSON 文件。可同时选择多个分卷。');
 
 /** Find object boundaries in UTF-8. Keep File slices, so memory use while browsing
  * an archive is proportional to its catalog and the largest individual chat. */
-async function* chatRecords(file: File, signal: AbortSignal): AsyncGenerator<Blob> {
+async function* chatRecords(file: Blob, signal: AbortSignal): AsyncGenerator<Blob> {
   const prefix = new Uint8Array(await file.slice(0, 3).arrayBuffer());
   let offset = prefix[0] === 0xef && prefix[1] === 0xbb && prefix[2] === 0xbf ? 3 : 0;
   const reader = file.slice(offset).stream().getReader();
@@ -85,11 +86,13 @@ export function createFileHistory() {
       const batch = new Map<string, ArchiveEntry>();
       try {
         for (const file of files) {
-          for await (const record of chatRecords(file, signal)) {
-            const entry = indexEntry(JSON.parse(await record.text()), record);
-            if (!entry) return invalid();
-            const id = entry.metadata.conversationId;
-            if ((batch.get(id)?.updatedAt ?? -Infinity) <= entry.updatedAt) batch.set(id, entry);
+          for await (const shard of conversationShards(file, signal)) {
+            for await (const record of chatRecords(shard, signal)) {
+              const entry = indexEntry(JSON.parse(await record.text()), record);
+              if (!entry) return invalid();
+              const id = entry.metadata.conversationId;
+              if ((batch.get(id)?.updatedAt ?? -Infinity) <= entry.updatedAt) batch.set(id, entry);
+            }
           }
           if (signal.aborted) return cancelled();
         }
@@ -97,7 +100,10 @@ export function createFileHistory() {
           if ((entries.get(id)?.updatedAt ?? -Infinity) <= entry.updatedAt) entries.set(id, entry);
         }
         return { ok: true, value: batch.size };
-      } catch { return signal.aborted ? cancelled() : invalid(); }
+      } catch (error) {
+        if (signal.aborted) return cancelled();
+        return error instanceof ArchiveInputError ? failure('INVALID_INPUT', error.message) : invalid();
+      }
       finally { loading = false; }
     },
     async read(id: string, signal: AbortSignal): Promise<Result<HistoryTranscript>> {
