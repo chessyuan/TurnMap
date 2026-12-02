@@ -60,3 +60,30 @@ test('leaves an unrelated origin without an extension host', async ({ page }) =>
   await page.goto('https://turnmap.example/');
   await expect(page.locator('turnmap-extension-root')).toHaveCount(0);
 });
+
+test('displays the packaged conversation icon in the Chromium extension manager', async ({ page }) => {
+  await page.goto('chrome://extensions/');
+  const card = page.locator('extensions-item').filter({ has: page.getByRole('heading', { name: 'TurnMap', exact: true }) });
+  const icon = card.locator('img').first();
+  await expect(icon).toBeVisible();
+
+  // Chromium supplies the management card with its own rendition of the installed icon.
+  const colors = await icon.evaluate(async (image: HTMLImageElement) => {
+    await image.decode();
+    const canvas = new OffscreenCanvas(image.naturalWidth, image.naturalHeight);
+    const context = canvas.getContext('2d')!;
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+    const colors = new Set<string>();
+    for (let offset = 0; offset < data.length; offset += 4) {
+      const [r = 0, g = 0, b = 0, a = 0] = data.subarray(offset, offset + 4);
+      if (a < 220) continue;
+      if (b > r + 60 && b > g + 45) colors.add('blue');
+      if (g > r + 55 && g > b + 30) colors.add('green');
+      if (r > g + 70 && r > b + 70) colors.add('red');
+      if (r > 200 && g > 145 && b < 75) colors.add('yellow');
+    }
+    return [...colors].sort();
+  });
+  expect(colors).toEqual(['blue', 'green', 'red', 'yellow']);
+});
