@@ -30,6 +30,10 @@ test('publishes one selected branch across native connections and restores its o
     bookmarks: [{ messageId: 'original-tail', note: 'Keep this' }] });
   expect(report.search.hits.map(hit => hit.messageId)).toEqual(['original', 'original-tail']);
   expect(report.coverage).toMatchObject({ loadedCount: 3, indexedCount: 3, pendingCount: 0 });
+  expect(report.repaired).toMatchObject({ items: [{ messageId: 'first' }, { messageId: 'new-answer' }, { messageId: 'new-tail' }], bookmarks: [] });
+  expect(report.repairedCoverage).toMatchObject({ loadedCount: 3, indexedCount: 3, isComplete: false });
+  expect(report.sparseReturn).toMatchObject({ items: [{ messageId: 'first' }, { messageId: 'old' }, { messageId: 'old-tail' }],
+    bookmarks: [{ messageId: 'old-tail', note: 'Hidden, kept' }] });
 });
 
 test('upgrades the v3 store in real Chromium, shares profile preferences and keeps user annotations through an index clear', async ({ page, context }) => {

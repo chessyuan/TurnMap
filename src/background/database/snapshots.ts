@@ -53,6 +53,33 @@ function mergeOrder(old: string[], incoming: string[], placement: ConversationSn
   return result;
 }
 
+function mergePathWindow(row: ConversationRow, visible: string[], placement: ConversationSnapshot['placement']) {
+  const path = row.branch?.verifiedPath;
+  if (path) {
+    const positions = new Map(path.map((id, i) => [id, i]));
+    // New messages may already have extended the tip since the complete path was read.
+    const firstExtra = row.messageIds.findIndex(id => !positions.has(id));
+    const tail = firstExtra < 0 ? [] : row.messageIds.slice(firstExtra);
+    if (tail.every(id => !positions.has(id)) && visible.every(id => positions.has(id))) {
+      let last = -1;
+      for (const id of visible) {
+        const position = positions.get(id)!;
+        if (position <= last) throw conflict();
+        last = position;
+      }
+      if (visible.length && placement.kind !== 'overlap') {
+        const anchor = positions.get(placement.anchorId);
+        if (anchor === undefined) {
+          if (placement.kind !== 'before' || !tail.includes(placement.anchorId)) throw conflict();
+        } else if (placement.kind === 'before' ? last >= anchor : positions.get(visible[0]!)! <= anchor) throw conflict();
+      }
+      const loaded = new Set([...row.messageIds, ...visible]);
+      return [...path.filter(id => loaded.has(id)), ...tail];
+    }
+  }
+  return mergeOrder(row.messageIds, visible, placement);
+}
+
 export async function ingest(tx: IDBTransaction, snapshot: ConversationSnapshot) {
   const { metadata, observedAt, placement, historyStartReached } = snapshot;
   const id = metadata.conversationId;
@@ -71,6 +98,8 @@ export async function ingest(tx: IDBTransaction, snapshot: ConversationSnapshot)
   if (evidence !== undefined) validateSwitch(evidence, [...unique]);
   const previous = await get<ConversationRow>(tx, 'conversations', id);
   const clearedAt = previous ? previous.clearedAt : await get<number>(tx, 'profileSettings', allIndexesClearedAt);
+  if (evidence?.verifiedPath && ((clearedAt !== undefined && observedAt <= clearedAt) ||
+    (previous && observedAt < Math.max(previous.urlObservedAt, previous.branch?.switchedAt ?? 0)))) throw conflict();
   if (clearedAt !== undefined && observedAt <= clearedAt) {
     if (previous) return outcome(summary(previous));
     throw new DataError('ORDER_CONFLICT', 'The captured window predates the last index clear.');
@@ -127,11 +156,13 @@ export async function ingest(tx: IDBTransaction, snapshot: ConversationSnapshot)
     return m.messageId;
   }));
   const visible = window.filter((key): key is string => key !== null);
-  if (evidence && (!visible.includes(evidence.nextMessageId) ||
+  if (evidence && (!visible.includes(evidence.nextMessageId) || (evidence.verifiedPath && visible.length !== unique.size) ||
     (evidence.predecessorId && unique.has(evidence.predecessorId) && !visible.includes(evidence.predecessorId)))) throw conflict();
-  row.messageIds = mergeOrder(row.messageIds, visible, evidence ? { kind: 'overlap' } : placement);
+  row.messageIds = mergePathWindow(row, visible, evidence ? { kind: 'overlap' } : placement);
   const start = historyStartReached && (visible.length > 0 || (!snapshot.messages.length && !row.messageIds.length));
-  if (start && !row.historyStartReached) { row.historyStartReached = true; changed = true; }
+  const verified = row.branch?.verifiedPath;
+  const reached = verified ? row.messageIds.includes(verified[0]!) : start || row.historyStartReached;
+  if (reached !== row.historyStartReached) { row.historyStartReached = reached; changed = true; }
   const newerTitle = metadata.title !== null && (observedAt > row.titleObservedAt || row.title === null);
   if (newerTitle && (row.title !== metadata.title || !row.titleKeys.length)) {
     const keys = titleKeys(id, metadata.title);

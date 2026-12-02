@@ -36,9 +36,19 @@ export async function runNativeBranchChecks() {
     writer.close();
     writer = await open();
     unwrap(await writer.applySnapshot(sample(['original'], 3, { previousMessageId: 'edited', nextMessageId: 'original' })));
-    return { notification, whileAway, restored: unwrap(await reader.getIndex(id)),
+    const report = { notification, whileAway, restored: unwrap(await reader.getIndex(id)),
       search: unwrap(await reader.search({ conversationId: id, text: 'original', limit: 5 })),
       coverage: unwrap(await reader.getCoverage(id)) };
+    unwrap(await writer.deleteConversation(id));
+    unwrap(await writer.ingestAndIndex(sample(['first', 'old', 'new-answer', 'old-tail', 'new-tail'], 4)));
+    unwrap(await writer.putBookmark({ conversationId: id, messageId: 'old-tail' }, 'Hidden, kept'));
+    unwrap(await writer.applySnapshot(sample(['new-answer'], 5, { previousMessageId: 'old', nextMessageId: 'new-answer',
+      verifiedPath: ['first', 'uncaptured-question', 'new-answer', 'new-tail'] })));
+    const repaired = unwrap(await reader.getIndex(id)), repairedCoverage = unwrap(await reader.getCoverage(id));
+    writer.close();
+    writer = await open();
+    unwrap(await writer.applySnapshot(sample(['old'], 6, { previousMessageId: 'uncaptured-question', nextMessageId: 'old' })));
+    return { ...report, repaired, repairedCoverage, sparseReturn: unwrap(await reader.getIndex(id)) };
   } finally {
     life.abort();
     await changes.return(undefined);

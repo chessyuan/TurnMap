@@ -95,7 +95,11 @@ export function maintenance(io: Connection, analyze: typeof buildDocument) {
           if (messageIds.length !== group.messageIds.length) tx.objectStore('topicGroups').put({ ...group, messageIds });
         }
         row.messageIds = row.messageIds.filter((key) => !removed.has(key));
-        for (const suffix of row.branch?.inactive ?? []) suffix.ids = suffix.ids.filter(key => !removed.has(key));
+        if (row.branch?.verifiedPath) row.branch.verifiedPath = row.branch.verifiedPath.filter(key => !removed.has(key));
+        for (const suffix of row.branch?.inactive ?? []) {
+          suffix.ids = suffix.ids.filter(key => !removed.has(key));
+          if (suffix.verifiedPath) suffix.verifiedPath = suffix.verifiedPath.filter(key => !removed.has(key));
+        }
         tx.objectStore('indexMetadata').put(counts);
         touch(tx, row);
       } else if (authoritative) tx.objectStore('conversations').put(row);

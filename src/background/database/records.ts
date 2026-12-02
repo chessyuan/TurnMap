@@ -31,7 +31,8 @@ export interface ConversationRow extends ConversationMetadata {
     switchedAt: number;
     from: string;
     to: string;
-    inactive: { root: string; ids: string[] }[];
+    verifiedPath?: readonly MessageId[];
+    inactive: { root: string; ids: string[]; verifiedPath?: readonly MessageId[] }[];
   };
 }
 
@@ -67,10 +68,12 @@ export function summary(row: ConversationRow): IndexSummary {
 
 export function coverage(row: ConversationRow, counts: Counts) {
   const indexState = counts.failed > 0 ? 'failed' : counts.pending > 0 ? 'incomplete' : 'indexed';
+  const path = row.branch?.verifiedPath;
+  const known = path && new Set(row.messageIds);
   return { ...summary(row), generation: row.epoch, loadedCount: row.messageIds.length, indexedCount: counts.indexed,
     pendingCount: counts.pending, failedCount: counts.failed, indexState,
     history: row.historyStartReached ? 'start-reached' : 'unloaded',
-    isComplete: row.historyStartReached && counts.pending === 0 && counts.failed === 0 } as const;
+    isComplete: row.historyStartReached && counts.pending === 0 && counts.failed === 0 && (!path || path.every(id => known!.has(id))) } as const;
 }
 
 export type Coverage = ReturnType<typeof coverage>;
