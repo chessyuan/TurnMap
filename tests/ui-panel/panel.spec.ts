@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 import { build } from 'esbuild';
 import type { Page } from '@playwright/test';
 import { expect, test } from '../support/extension';
-import type { MountPanel } from '../../src/shared';
+import { DEFAULT_SETTINGS, type MountPanel } from '../../src/shared';
 
 declare global {
   interface Window {
@@ -69,6 +69,46 @@ test('starts collapsed, supports keyboard navigation, and fits phone, tablet and
   await open(page);
   await chat.click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
+});
+
+test('hides the floating search button independently and keeps keyboard access and focus restoration', async ({ page }) => {
+  const launcher = button(page, '打开对话导航');
+  const chat = button(page, '主聊天');
+  const input = page.getByRole('searchbox', { name: '搜索对话' });
+  await expect(launcher).toBeVisible();
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ railVisible: false }));
+  await expect(launcher).toBeVisible();
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ searchButtonVisible: false, railVisible: true }));
+  await expect(page.locator('.tm-launch')).toBeHidden();
+  await expect(launcher).toHaveCount(0);
+
+  await chat.focus();
+  await page.evaluate(() => window.turnMapPanelTest.controller.openSearch());
+  await expect(input).toBeFocused();
+  await input.fill('发布');
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ searchButtonVisible: true }));
+  await expect(launcher).toHaveCount(0);
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ searchButtonVisible: false }));
+  await expect(input).toBeFocused();
+  await expect(input).toHaveValue('发布');
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(launcher).toHaveCount(0);
+  await expect(chat).toBeFocused();
+
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ searchButtonVisible: true, railVisible: false }));
+  await open(page);
+  await page.evaluate(() => window.turnMapPanelTest.setPreferences({ searchButtonVisible: false }));
+  await expect(input).toHaveValue('发布');
+  await button(page, '关闭对话导航').click();
+  await expect(launcher).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => Boolean(window.turnMapPanelTest.root.activeElement))).toBe(false);
+  // A settings record saved by the previous version does not contain this field.
+  await page.evaluate(settings => {
+    Reflect.deleteProperty(settings, 'searchButtonVisible');
+    window.turnMapPanelTest.controller.setPreferences(settings);
+  }, DEFAULT_SETTINGS);
+  await expect(launcher).toBeVisible();
 });
 
 test('opens and focuses search from the controller and passes the effective query and role to options', async ({ page }) => {
