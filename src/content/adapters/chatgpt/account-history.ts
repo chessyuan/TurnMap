@@ -1,4 +1,6 @@
-import type { ConversationHistorySource, ConversationMetadata, HistoryTranscript, Result } from '../../../shared';
+import type { ConversationHistorySource, ConversationMetadata, HistoryCatalog, HistoryTranscript, Result, TurnMapError } from '../../../shared';
+import { readCatalogPages } from './catalog-pages';
+import { visibleConversations } from './page';
 import { asFailure, chatId, HistoryError, incomplete, metadata, object, parseHistoryTranscript, projectBranch, site, textId } from './transcript';
 
 export { parseHistoryTranscript } from './transcript';
@@ -7,8 +9,8 @@ type Reader = (path: string) => Promise<unknown>;
 
 class HttpFailure extends HistoryError {
   constructor(readonly status: number) {
-    super(status === 404 ? 'NOT_FOUND' : status === 429 ? 'BUSY' : 'UNAVAILABLE', status === 401 || status === 403 ?
-      '请在 ChatGPT 标签页登录并确认可访问当前工作区。' : status === 429 ?
+    super(status === 404 ? 'NOT_FOUND' : status === 429 ? 'BUSY' : 'UNAVAILABLE', status === 401 ?
+      '请在 ChatGPT 标签页登录并确认可访问当前工作区。' : status === 403 ? '当前登录会话没有此项的访问权限。' : status === 429 ?
       'ChatGPT 暂时限制了历史读取频率，请稍后再试。' : 'ChatGPT 未能提供所选历史记录。');
   }
 }
@@ -57,81 +59,73 @@ async function inSession<T>(signal: AbortSignal, run: (get: Reader) => Promise<T
   } catch (error) { return asFailure(error); }
 }
 
-async function cursorPages(get: Reader, path: string, itemKey: (item: Record<string, unknown>) => string) {
-  const ids = new Set<string>();
-  const cursors = new Set<string>();
-  let cursor: string | null = null;
-  do {
-    const page: unknown = await get(cursor === null ? path : path + '&cursor=' + encodeURIComponent(cursor));
-    if (!object(page) || !Array.isArray(page.items)) return incomplete();
-    const previous = ids.size;
-    for (const item of page.items) {
-      if (!object(item)) return incomplete();
-      ids.add(itemKey(item));
+async function accountCatalog(signal: AbortSignal, partial: boolean): Promise<Result<HistoryCatalog>> {
+  const chats = new Map<string, ConversationMetadata>();
+  const projects = new Map<string, string>();
+  const warnings = new Set<string>();
+  let firstError: TurnMapError | undefined;
+  function note(scope: string, error: TurnMapError) {
+    firstError ??= { code: error.code, message: error.message };
+    warnings.add(scope + '未读完。' + error.message);
+  }
+  function collectChat(item: Record<string, unknown>) {
+    const chat = metadata(item);
+    if (!chats.has(chat.conversationId) || !chats.get(chat.conversationId)?.title) chats.set(chat.conversationId, chat);
+    return chat.conversationId;
+  }
+  const session = await inSession(signal, async get => {
+    async function group(scope: string, path: string, mode: 'offset' | 'sidebar' | 'project',
+      collect: (item: Record<string, unknown>) => string) {
+      try {
+        await readCatalogPages(get, path, mode, collect, () =>
+          note(scope, { code: 'ADAPTER_UNAVAILABLE', message: '部分目录项缺少可验证的会话或项目 ID。' }));
+      } catch (e) {
+        if (signal.aborted) throw cancelled();
+        const issue = e instanceof HistoryError ? e : new HistoryError('UNAVAILABLE', '站点未返回可读取的目录。');
+        note(scope, issue);
+        if (issue.code === 'BUSY' || issue.code === 'ABORTED' || (e instanceof HttpFailure && e.status === 401)) throw issue;
+      }
     }
-    if (cursor !== null && page.items.length && ids.size === previous) return changed();
-    if (page.cursor == null) return;
-    if (!textId(page.cursor) || cursors.has(page.cursor) || ids.size === previous) return changed();
-    cursor = page.cursor;
-    cursors.add(cursor);
-  } while (true);
-}
-
-async function listProjects(get: Reader, catalog: Map<string, ConversationMetadata>) {
-  const projects = new Set<string>();
-  try {
-    await cursorPages(get, '/backend-api/gizmos/snorlax/sidebar?conversations_per_gizmo=0', item => {
+    for (const archived of [false, true]) {
+      await group(archived ? '归档对话目录' : '普通对话目录',
+        '/backend-api/conversations?limit=100&order=updated&is_archived=' + archived, 'offset', collectChat);
+    }
+    await group('项目列表', '/backend-api/gizmos/snorlax/sidebar?conversations_per_gizmo=5', 'sidebar', item => {
       const outer = item.gizmo;
       const project = object(outer) && object(outer.gizmo) ? outer.gizmo : outer;
       if (!object(project) || !chatId(project.id)) return incomplete();
-      if (project.id.startsWith('g-p-')) projects.add(project.id);
+      const name = object(project.display) ? project.display.name : project.name;
+      projects.set(project.id, textId(name) ? name.trim() : project.id);
+      // The sidebar may contain a preview even when access to that project's
+      // complete listing subsequently fails. Each preview ID is independently usable.
+      if (object(item.conversations) && Array.isArray(item.conversations.items)) {
+        for (const entry of item.conversations.items) {
+          if (object(entry) && chatId(entry.conversation_id ?? entry.id)) collectChat(entry);
+        }
+      }
       return project.id;
     });
-  } catch (error) {
-    if (error instanceof HttpFailure && (error.status === 404 || error.status === 405)) return;
-    throw error;
-  }
-  for (const projectId of projects) {
-    await cursorPages(get, '/backend-api/gizmos/' + projectId + '/conversations?gizmo=' + projectId + '&limit=50', item => {
-      const chat = metadata(item);
-      if (!catalog.has(chat.conversationId)) catalog.set(chat.conversationId, chat);
-      return chat.conversationId;
-    });
-  }
-}
-
-async function listKind(get: Reader, archived: boolean, catalog: Map<string, ConversationMetadata>) {
-  const seen = new Set<string>();
-  let offset = 0;
-  let total: number | undefined;
-  while (true) {
-    const params = new URLSearchParams({ offset: String(offset), limit: '100', order: 'updated', is_archived: String(archived) });
-    const page = await get('/backend-api/conversations?' + params);
-    if (!object(page) || !Array.isArray(page.items)) return incomplete();
-    if (page.offset != null && page.offset !== offset) return changed();
-    if (page.total != null) {
-      if (typeof page.total !== 'number' || !Number.isSafeInteger(page.total) || page.total < 0) return incomplete();
-      if (total !== undefined && total !== page.total) return changed();
-      total = page.total;
+    for (const [id, name] of projects) {
+      await group('项目「' + name + '」的对话目录',
+        '/backend-api/gizmos/' + id + '/conversations?gizmo=' + id + '&limit=50', 'project', collectChat);
     }
-    if (page.has_more != null && typeof page.has_more !== 'boolean') return incomplete();
-    const previous = seen.size;
-    for (const item of page.items) {
-      if (!object(item)) return incomplete();
-      const chat = metadata(item);
-      seen.add(chat.conversationId);
-      if (!catalog.has(chat.conversationId)) catalog.set(chat.conversationId, chat);
-    }
-    offset += page.items.length;
-    if (page.items.length && previous === seen.size) return changed();
-    if (total !== undefined && (offset > total || (offset === total && seen.size !== total))) return changed();
-    if (page.has_more === true && (!page.items.length || offset === total)) return changed();
-    if (page.has_more === false || !page.items.length) {
-      if (total !== undefined && offset !== total) return changed();
-      return;
-    }
-    if (offset === total) return;
+  });
+  if (signal.aborted) return asFailure(cancelled());
+  if (!session.ok) {
+    if (session.error.code === 'ABORTED' || session.error.code === 'UNSUPPORTED_PAGE') return session;
+    if (!warnings.size) note('账号目录', session.error);
+    else warnings.add('其余账号目录未读取。');
+    firstError = session.error;
   }
+  if (warnings.size && partial) {
+    let added = 0;
+    for (const chat of visibleConversations(document)) {
+      if (!chats.has(chat.conversationId)) { chats.set(chat.conversationId, chat); added++; }
+    }
+    if (added) warnings.add('已从当前页面和侧栏补充 ' + added + ' 段对话。');
+  }
+  if (firstError && (!partial || !chats.size)) return { ok: false, error: firstError };
+  return { ok: true, value: { conversations: [...chats.values()], warnings: [...warnings] } };
 }
 
 type Page = { rows: Record<string, unknown>[]; before: string | null; tip: string | null; title: string | null };
@@ -189,13 +183,11 @@ async function pagedTranscript(get: Reader, id: string, knownTitle: string | nul
 
 export function createAccountHistory(): ConversationHistorySource {
   return {
-    list: signal => inSession(signal, async get => {
-      const catalog = new Map<string, ConversationMetadata>();
-      await listKind(get, false, catalog);
-      await listKind(get, true, catalog);
-      await listProjects(get, catalog);
-      return [...catalog.values()];
-    }),
+    list: async signal => {
+      const result = await accountCatalog(signal, false);
+      return result.ok ? { ok: true, value: result.value.conversations } : result;
+    },
+    listCatalog: signal => accountCatalog(signal, true),
     read: (id, signal) => {
       if (!chatId(id)) return Promise.resolve(asFailure(new HistoryError('INVALID_INPUT', '对话 ID 无效。')));
       return inSession(signal, async get => {

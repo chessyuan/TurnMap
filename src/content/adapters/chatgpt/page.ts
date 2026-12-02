@@ -18,13 +18,38 @@ export function currentPage(doc: Document, signal?: AbortSignal): Result<Convers
   if (signal?.aborted) return { ok: false, error: problem('ABORTED') };
   const location = doc.defaultView?.location;
   if (location?.origin !== 'https://chatgpt.com') return { ok: false, error: problem('UNSUPPORTED_PAGE') };
-  const match = /^\/(?:g\/[^/]+\/)?c\/([A-Za-z0-9_-]+)\/?$/.exec(location.pathname);
-  if (!match?.[1]) return { ok: true, value: null };
-  const title = doc.title.trim();
-  return { ok: true, value: {
-    conversationId: match[1], url: location.origin + location.pathname.replace(/\/$/, ''),
-    title: title && title !== 'ChatGPT' ? title : null,
-  } };
+  return { ok: true, value: conversationLink(new URL(location.href), doc.title) };
+}
+
+function conversationLink(url: URL, label: string): ConversationMetadata | null {
+  if (url.origin !== 'https://chatgpt.com' || url.username || url.password) return null;
+  const match = /^\/(?:g\/[^/]+\/)?c\/([A-Za-z0-9_-]+)\/?$/.exec(url.pathname);
+  if (!match?.[1]) return null;
+  const title = label.trim();
+  return { conversationId: match[1], url: url.origin + url.pathname.replace(/\/$/, ''),
+    title: title && title !== 'ChatGPT' ? title : null };
+}
+
+/** Navigation evidence is only a partial view when the account directory is unavailable. */
+export function visibleConversations(doc: Document): ConversationMetadata[] {
+  const current = currentPage(doc);
+  if (!current.ok) return [];
+  const chats = new Map<string, ConversationMetadata>();
+  if (current.value) chats.set(current.value.conversationId, current.value);
+  const navigation = 'nav,[role="navigation"],aside,#stage-slideover-sidebar,[data-testid="sidebar"]';
+  const excluded = 'main,[role="main"],article,[data-thread-find-target="conversation"],[data-turn],[data-message-author-role],' +
+    '[data-response-body],[contenteditable="true"],[hidden],[inert],[aria-hidden="true"]';
+  for (const link of doc.querySelectorAll<HTMLAnchorElement>('a[href]')) {
+    if (!link.closest(navigation) || link.closest(excluded)) continue;
+    const raw = link.getAttribute('href')?.trim();
+    if (!raw || raw.startsWith('#') || raw.startsWith('?')) continue;
+    let url: URL;
+    try { url = new URL(raw, doc.baseURI); } catch { continue; }
+    const title = link.textContent?.trim() || link.getAttribute('aria-label') || link.title || '';
+    const chat = conversationLink(url, title.replace(/\s+/gu, ' '));
+    if (chat && (!chats.has(chat.conversationId) || !chats.get(chat.conversationId)?.title)) chats.set(chat.conversationId, chat);
+  }
+  return [...chats.values()];
 }
 
 export function boundPage(doc: Document, id: string, signal?: AbortSignal): Result<ConversationMetadata> {
