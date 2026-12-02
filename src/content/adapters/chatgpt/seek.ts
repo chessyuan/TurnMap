@@ -63,7 +63,9 @@ export class IndexedScroll {
     const top = scroller === doc.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
     const height = scroller.clientHeight;
     for (const { rank, rect } of anchors) {
-      const offset = Math.max(0, Math.min(extent, current + rect.top - top + (rect.height - height) / 2));
+      // The target is beyond this row. Its near edge can be many screens from the row's midpoint.
+      const edge = rank < this.target ? rect.bottom : rect.top;
+      const offset = Math.max(0, Math.min(extent, current + edge - top - height / 2));
       if (rank < this.target && (!this.before || rank >= this.before.rank)) this.before = { rank, offset };
       if (rank > this.target && (!this.after || rank <= this.after.rank)) this.after = { rank, offset };
     }

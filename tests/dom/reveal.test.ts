@@ -96,3 +96,31 @@ it('aborts even if the worker has not replied with the stored order', async () =
   expect(await Promise.race([jump, new Promise(resolve => setTimeout(resolve, 300, 'still pending'))]))
     .toMatchObject({ error: { code: 'ABORTED' } });
 });
+
+it('can leave the middle of a very tall answer to reveal the immediately following question', async () => {
+  const feed = thread();
+  feed.style.overflowY = 'auto';
+  const giant = turn('m120', 'A very tall answer', 'assistant');
+  feed.append(giant);
+  const body = giant.firstElementChild!;
+  const target = turn('m121', '继续');
+  let top = 30_000;
+  Object.defineProperties(feed, {
+    clientHeight: { configurable: true, value: 300 }, scrollHeight: { configurable: true, value: 100_000 },
+    scrollTop: { configurable: true, get: () => top },
+  });
+  vi.spyOn(feed, 'getBoundingClientRect').mockReturnValue(new DOMRect(0,0,600,300));
+  vi.spyOn(body, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 5_000 - top, 600, 50_000));
+  vi.spyOn(target.firstElementChild!, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, 55_000 - top, 550, 40));
+  vi.spyOn(target.firstElementChild!, 'scrollIntoView').mockImplementation(() => { top = 54_900; });
+  vi.spyOn(feed, 'scrollTo').mockImplementation((value: number | ScrollToOptions) => {
+    top = typeof value === 'number' ? value : value.top ?? top;
+    if (top + 300 > 55_000 && top < 55_040 && !target.isConnected) feed.append(target);
+  });
+  const order = Array.from({ length: 1000 }, (_, i) => 'm' + i);
+  const adapter = createChatGPTAdapter(document, async () => ({ ok: true, value: order }));
+  vi.useFakeTimers();
+  const jump = adapter.reveal({ conversationId: 'example', messageId: 'm121' });
+  await vi.advanceTimersByTimeAsync(16_000);
+  expect(await jump).toEqual({ ok: true, value: undefined });
+});

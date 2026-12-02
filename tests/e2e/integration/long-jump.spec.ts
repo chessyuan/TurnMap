@@ -67,7 +67,7 @@ for (const reverse of [false, true]) {
   test('rail seeks both ways in 1,000 indexed turns with ' + (reverse ? 'reversed' : 'normal') + ' scrolling', async ({ page }) => {
     const id = conversationId();
     const size = 1000;
-    const height = (i: number) => i < 220 ? 180 : 48;
+    const height = (i: number) => i === 124 ? 50_000 : i < 220 ? 180 : 48;
     const rows = Array.from({ length: size }, (_, i) =>
       '<article style="height:' + height(i) + 'px"><p data-message-author-role="user" data-message-id="m' +
       i + '">继续</p></article>');
@@ -75,7 +75,7 @@ for (const reverse of [false, true]) {
     for (let i = 0; i < size; i++) offsets.push(offsets[i]! + height(i));
     let body = rows.join('');
     await page.route(url(id), route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
-      '<!doctype html><style>#thread{height:360px;width:72vw;overflow:auto;overflow-anchor:none}p{margin:0}</style>' +
+      '<!doctype html><style>#thread{height:360px;width:72vw;overflow:auto;overflow-anchor:none}p{margin:0;height:100%}</style>' +
       '<main><div id="thread" role="feed"><div id="rows">' + body + '</div></div></main>',
     }));
     await page.goto(url(id));
@@ -91,13 +91,15 @@ for (const reverse of [false, true]) {
           feed.style.flexDirection = 'column-reverse';
           layer.style.flex = 'none';
         }
-        let last = -1;
+        let windowKey = '';
         function render() {
           const y = feed.scrollTop + (reverse ? feed.scrollHeight - feed.clientHeight : 0);
-          const first = Math.max(0, offsets.findIndex(x => x > y) - 3);
-          if (first === last) return;
-          last = first;
-          const end = Math.min(rows.length, first + 14);
+          const first = Math.max(0, offsets.findIndex(x => x > y - 120) - 1);
+          const next = offsets.findIndex(x => x >= y + feed.clientHeight + 120);
+          const end = next < 0 ? rows.length : next;
+          const key = first + '-' + end;
+          if (key === windowKey) return;
+          windowKey = key;
           const spacer = (px: number) => '<div style="height:' + px + 'px"></div>';
           layer.innerHTML = spacer(offsets[first]!) + rows.slice(first, end).join('') + spacer(offsets.at(-1)! - offsets[end]!);
         }
@@ -113,6 +115,11 @@ for (const reverse of [false, true]) {
     }, { rows, offsets, reverse });
     await page.reload();
     await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', '1000');
+    await page.locator('#thread').evaluate((feed, { reverse, middle }) => {
+      feed.scrollTop = middle - (reverse ? feed.scrollHeight - feed.clientHeight : 0);
+    }, { reverse, middle: offsets[124]! + 25_000 });
+    await expect(page.locator('#thread article')).toHaveCount(1);
+    await expect(page.locator('[data-message-id="m124"]')).toBeInViewport();
     await expect(page.locator('[data-message-id="m125"]')).toHaveCount(0);
 
     for (const n of [126, 857, 1, 1000]) {
