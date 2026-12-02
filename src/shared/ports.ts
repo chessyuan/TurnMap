@@ -1,6 +1,6 @@
 import type {
   Bookmark, ConversationId, ConversationIndex, ConversationMessage, ConversationMetadata,
-  ConversationSnapshot, IndexSummary, MessageRef, MessageRole,
+  ConversationSnapshot, IndexSummary, MessageRef, MessageRole, NavigationItem,
 } from './models';
 import type { Result, TurnMapError } from './result';
 import type { FeatureContext, FeatureSection, PanelController } from './features';
@@ -8,6 +8,18 @@ import type { FeatureContext, FeatureSection, PanelController } from './features
 export type HistoryStep =
   | { readonly kind: 'snapshot'; readonly snapshot: ConversationSnapshot }
   | { readonly kind: 'stalled' };
+
+/** A tab-local window of verified messages on the currently selected ChatGPT branch. */
+export interface TurnDirectory {
+  readonly items: readonly NavigationItem[];
+  readonly hasMore: boolean;
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly batchSize: number;
+  messagesWith(local: readonly NavigationItem[]): readonly NavigationItem[];
+  loadMore(): void;
+  subscribe(listener: () => void): () => void;
+}
 
 export interface ReadingNavigation {
   /** First-party URL for the containing message on the current conversation surface. */

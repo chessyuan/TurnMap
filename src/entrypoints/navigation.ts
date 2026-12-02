@@ -9,6 +9,7 @@ function summary(index: IndexSummary): IndexSummary {
 
 export function createNavigation(
   id: string, adapter: ChatGPTAdapter, repository: Pick<MessageRepository, 'applySnapshot' | 'getIndex' | 'getMessage'>,
+  directoryHas?: (id: string) => boolean,
 ): NavigationService {
   let capturing = false;
   let loading = false;
@@ -37,10 +38,12 @@ export function createNavigation(
         if (active.aborted) return cancelled();
         if (!page.ok) return page;
         if (page.value?.conversationId !== id) return changed();
-        const message = await repository.getMessage(target, active);
-        if (active.aborted) return cancelled();
-        if (!message.ok) return message;
-        if (!message.value) return failure('NOT_FOUND', 'This message is not indexed.');
+        if (target.headingId || !directoryHas?.(target.messageId)) {
+          const message = await repository.getMessage(target, active);
+          if (active.aborted) return cancelled();
+          if (!message.ok) return message;
+          if (!message.value) return failure('NOT_FOUND', 'This message is not indexed.');
+        }
         if (target.headingId && !adapter.supportsHeadingTargets) return failure('NOT_RENDERED', 'Heading navigation is unavailable.');
         return await adapter.reveal(target, active);
       } finally {

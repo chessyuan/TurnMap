@@ -11,6 +11,8 @@ export interface TurnMapSettings {
   readonly density: 'compact' | 'standard' | 'comfortable';
   readonly previewEnabled: boolean;
   readonly previewLength: 'short' | 'standard' | 'long';
+  /** User turns requested per batch in the conversation rail, from 1 to 100. */
+  readonly directoryBatchSize: number;
   /** Empty disables the shortcut. Other values are normalized modifier chords. */
   readonly openSearchShortcut: string;
   readonly openSettingsShortcut: string;

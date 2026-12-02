@@ -1,5 +1,6 @@
 import type { ConversationIndex, ConversationSnapshot, FeatureDataService, MessagePageRequest, MessageRef, MessageRepository, Result } from '../../shared';
 import { buildDocument } from '../../shared/indexing/document';
+import { messagePreview } from '../../shared/indexing/text';
 import { bookmarks, bookmarkStores, readBookmarks } from './bookmarks';
 import { Connection, conversation, pageCursor, pageOffset } from './connection';
 import { library, readTopics } from './library';
@@ -28,8 +29,7 @@ export function createDataService(db: IDBDatabase, analyze = buildDocument) {
       const wholeMessageMarks = new Map(marks.filter(mark => mark.headingId === undefined).map(mark => [mark.messageId, mark]));
       const items = await Promise.all(row.messageIds.map(async messageId => {
         const msg = requireFound(await get<StoredMessage>(tx, 'messages', [id, messageId]));
-        const normalized = msg.text.trim().replace(/\s+/gu, ' ');
-        const preview = Array.from(normalized.slice(0, 241)).slice(0, 120).join('');
+        const preview = messagePreview(msg.text);
         return { conversationId: id, messageId, role: msg.role, preview,
           bookmark: wholeMessageMarks.get(messageId) ?? null, ...(msg.headings === undefined ? {} : { headings: msg.headings }) };
       }));

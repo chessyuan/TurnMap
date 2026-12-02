@@ -39,3 +39,16 @@ export function titleKeys(id: string, title: string | null): string[][] {
   if (title) gramKeys(foldText(title).text, '', keys);
   return Array.from(keys, (key) => [id, key]);
 }
+
+/** A whitespace-normalized preview of up to 120 Unicode code points. */
+export function messagePreview(text: string) {
+  const first: string[] = [];
+  let space = false;
+  for (const char of text) {
+    if (/\s/u.test(char)) { space = first.length > 0; continue; }
+    if (space) { first.push(' '); space = false; }
+    if (first.length < 120) first.push(char);
+    if (first.length === 120) break;
+  }
+  return first.join('');
+}

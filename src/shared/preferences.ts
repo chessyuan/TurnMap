@@ -3,7 +3,7 @@ import type { Result } from './result';
 
 export const DEFAULT_SETTINGS: TurnMapSettings = Object.freeze({
   theme: 'auto', side: 'right', messageRole: 'all', railVisible: true, searchButtonVisible: true,
-  density: 'standard', previewEnabled: true, previewLength: 'standard',
+  density: 'standard', previewEnabled: true, previewLength: 'standard', directoryBatchSize: 15,
   openSearchShortcut: 'Alt+Shift+F', openSettingsShortcut: 'Alt+Shift+O',
 });
 
@@ -31,6 +31,9 @@ export function normalizeSettings(current: TurnMapSettings, patch: Partial<TurnM
   if (!patch || typeof patch !== 'object' || Array.isArray(patch) ||
     Object.keys(patch).some(key => !Object.hasOwn(DEFAULT_SETTINGS, key))) return invalid('设置字段无效。');
   const next = { ...DEFAULT_SETTINGS, ...current, ...patch };
+  if (!Number.isInteger(next.directoryBatchSize) || next.directoryBatchSize < 1 || next.directoryBatchSize > 100) {
+    return invalid('每批加载轮数请输入 1 到 100 之间的整数。');
+  }
   for (const key of Object.keys(choices) as (keyof typeof choices)[]) {
     if (!(choices[key] as readonly string[]).includes(next[key])) return invalid('设置选项无效。');
   }

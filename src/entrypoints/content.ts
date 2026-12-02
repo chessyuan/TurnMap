@@ -1,4 +1,6 @@
 import { createChatGPTAdapter } from '../content/adapters/chatgpt';
+import { readDirectoryPage } from '../content/adapters/chatgpt/account-history';
+import { ConversationDirectory } from '../content/adapters/chatgpt/turn-directory';
 import { mountPanel } from '../content/ui/panel';
 import { mountRail } from '../content/ui/rail';
 import { DEFAULT_SETTINGS, type PanelController, type Result, type TurnMapSettings } from '../shared';
@@ -29,9 +31,14 @@ async function start() {
   const ready: Result<DatabaseReady> = await chrome.runtime.sendMessage(OPEN_DATABASE);
   if (!ready.ok) { console.warn('TurnMap database unavailable', ready.error.code); return; }
   const data = createDataClient(ready.value);
-  const adapter = createChatGPTAdapter(document, async (id, signal) => {
+  let directory: ConversationDirectory | undefined;
+  const adapter = createChatGPTAdapter(document, async (id, signal, messageId) => {
     const index = await data.getIndex(id, signal);
-    return index.ok ? { ok: true, value: index.value?.items.map(item => item.messageId) ?? [] } : index;
+    if (!index.ok) return index;
+    const local = index.value?.items ?? [];
+    const items = id === currentId && directory?.has(messageId) && !local.some(item => item.messageId === messageId)
+      ? directory.messagesWith(local) : local;
+    return { ok: true, value: items.map(item => item.messageId) };
   });
   const host = ensureHost(document);
   let settings = ready.value.settings ?? DEFAULT_SETTINGS;
@@ -47,6 +54,7 @@ async function start() {
     if (lastPath === location.pathname) return;
     lastPath = location.pathname;
     session?.abort();
+    directory = undefined;
     currentPanel = currentRail = currentId = undefined;
     session = new AbortController();
     const { signal } = session;
@@ -54,11 +62,13 @@ async function start() {
       if (signal.aborted || !page.ok || !page.value) return;
       const id = page.value.conversationId;
       currentId = id;
-      const navigation = createNavigation(id, adapter, data);
-      const services = { repository: data, search: data, navigation, openOptions: requestOptions };
+      const turns = directory = new ConversationDirectory(id, settings.directoryBatchSize ?? DEFAULT_SETTINGS.directoryBatchSize, signal, readDirectoryPage);
+      const navigation = createNavigation(id, adapter, data, messageId => turns.has(messageId));
+      const services = { repository: data, search: data, navigation, directory: turns, openOptions: requestOptions };
       currentRail = mountRail(host, id, services, signal, railPreferences(settings));
       currentPanel = mountPanel(host, id, services, signal) || undefined;
       currentPanel?.setPreferences(settings);
+      if (settings.railVisible) turns.start();
       const result = await navigation.capture(id, signal);
       if (!signal.aborted && !result.ok && result.error.code !== 'CONVERSATION_CHANGED') {
         console.warn('TurnMap capture stopped', result.error.code);
@@ -89,6 +99,8 @@ async function start() {
     for await (const result of watchSettings(signal)) {
       if (signal.aborted || !result.ok) return;
       settings = result.value;
+      directory?.setBatchSize(settings.directoryBatchSize ?? DEFAULT_SETTINGS.directoryBatchSize);
+      if (settings.railVisible) directory?.start();
       currentRail?.setPreferences(railPreferences(settings));
       currentPanel?.setPreferences(settings);
     }
@@ -105,6 +117,7 @@ async function start() {
     session?.abort();
     settingsLife?.abort();
     settingsLife = undefined;
+    directory = undefined;
     currentPanel = currentRail = currentId = undefined;
     lastPath = undefined;
     window.clearInterval(timer);

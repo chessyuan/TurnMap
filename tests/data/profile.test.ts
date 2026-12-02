@@ -18,7 +18,7 @@ it('reads the 0.2.0 settings record and keeps its preferences when updating the 
   const reader = (await setup(factory)).service;
   const life = new AbortController(), updates = reader.watchSettings(life.signal);
   try {
-    const initial = { ...legacy, searchButtonVisible: true };
+    const initial = { ...legacy, searchButtonVisible: true, directoryBatchSize: 15 };
     expect(value(await reader.getSettings())).toEqual(initial);
     expect((await updates.next()).value).toEqual({ ok: true, value: initial });
     const hidden = { ...initial, searchButtonVisible: false };
@@ -35,6 +35,16 @@ it('reads the 0.2.0 settings record and keeps its preferences when updating the 
     life.abort();
     await updates.return(undefined);
   }
+});
+
+it('accepts integer directory sizes from 1 to 100 and preserves the last valid size', async () => {
+  const { service } = await setup();
+  for (const size of [1, 100, 22]) expect(value(await service.updateSettings({ directoryBatchSize: size })).directoryBatchSize).toBe(size);
+  for (const size of [NaN, 0, -3, 4.5, 101]) {
+    expect(await service.updateSettings({ directoryBatchSize: size })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  }
+  expect(value(await service.getSettings()).directoryBatchSize).toBe(22);
+  service.close();
 });
 
 it('merges settings patches across connections, emits committed changes and reset, and survives reopening', async () => {

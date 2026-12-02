@@ -17,9 +17,9 @@ export function createPreview(doc: Document, id: string) {
 
   return {
     element,
-    show(item: NavigationItem, ordinal: number, total: number, length: TurnMapSettings['previewLength']) {
+    show(item: NavigationItem, ordinal: number, total: number, length: TurnMapSettings['previewLength'], partial = false) {
       const label = item.role === 'assistant' ? 'AI 回答' : '提问';
-      position.textContent = label + ' ' + ordinal + ' / ' + total;
+      position.textContent = label + ' ' + ordinal + ' / ' + total + (partial ? '（已加载）' : '');
       const preview = Array.from(item.preview);
       const limit = lengths[length];
       text.textContent = preview.length > limit ? preview.slice(0, limit - 1).join('') + '…' : item.preview || '暂无文本预览';

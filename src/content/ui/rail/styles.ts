@@ -34,6 +34,12 @@ export const railStyles = `
   outline: none; touch-action: pan-y; border-radius: 5px;
 }
 .tm-rail-window::-webkit-scrollbar { display: none; }
+.tm-rail-older {
+  width: 100%; height: 24px; padding: 0; display: grid; place-content: center; border: 0;
+  border-radius: 5px; background: transparent; color: var(--quiet); font: 17px/1 system-ui; cursor: pointer;
+}
+.tm-rail-older:hover, .tm-rail-older:focus-visible { background: var(--paper); color: var(--ink); }
+.tm-rail-older:disabled { opacity: .55; cursor: progress; }
 .tm-rail-window:focus-visible { outline: 1px solid var(--quiet); outline-offset: 1px; }
 .tm-rail-space { position: relative; height: calc(var(--count, 0) * var(--pitch)); }
 .tm-rail-option {

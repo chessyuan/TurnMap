@@ -1,5 +1,5 @@
 import { DEFAULT_SETTINGS, type ConversationId, type MessageId, type MessageRepository,
-  type NavigationItem, type NavigationService, type TurnMapSettings } from '../../../shared';
+  type NavigationItem, type NavigationService, type TurnDirectory, type TurnMapSettings } from '../../../shared';
 import { createPreview } from '../preview';
 import { railStyles } from './styles';
 import { TickList } from './tick-list';
@@ -11,6 +11,7 @@ export interface RailPreferences extends Pick<TurnMapSettings,
 }
 
 type RailServices = {
+  readonly directory?: TurnDirectory;
   readonly repository: Pick<MessageRepository, 'watchIndex'>;
   readonly navigation: Pick<NavigationService, 'locate' | 'watchReading' | 'messageLink'>;
 };
@@ -37,6 +38,17 @@ export function mountRail(
   const status = doc.createElement('div');
   status.className = 'tm-rail-status';
   status.setAttribute('role', 'status');
+  const directory = services.directory;
+  let requestedEarlier = false;
+  let browsingEarlier = false;
+  const older = doc.createElement('button');
+  older.type = 'button';
+  older.className = 'tm-rail-older';
+  older.hidden = true;
+  if (directory) {
+    older.addEventListener('click', () => { requestedEarlier = true; directory.loadMore(); }, { signal });
+    nav.append(older);
+  }
   nav.append(list.element);
   layer.append(style, nav, preview.element, status);
 
@@ -83,7 +95,7 @@ export function mountRail(
     if (prefs.hidden || !prefs.previewEnabled) return;
     win.clearTimeout(previewTimer);
     previewId = item.messageId;
-    preview.show(item, list.indexOf(item.messageId) + 1, list.items.length, prefs.previewLength);
+    preview.show(item, list.indexOf(item.messageId) + 1, list.items.length, prefs.previewLength, directory?.hasMore);
     placePreview();
   }
 
@@ -100,6 +112,7 @@ export function mountRail(
     const id = readingId === null ? null : tickForMessage.get(readingId) ?? null;
     if (id === active) return false;
     active = id;
+    browsingEarlier = false;
     if (id !== null && cursor !== null && cursor !== id && list.element.matches(':focus-visible')) {
       cursor = id;
       hidePreview();
@@ -112,7 +125,16 @@ export function mountRail(
     layer.dataset.side = prefs.side;
     layer.dataset.theme = prefs.theme;
     layer.dataset.density = prefs.density;
-    nav.hidden = prefs.hidden || list.items.length === 0;
+    if (directory) {
+      const action = directory.error ? '重试加载目录' : '加载更早 ' + directory.batchSize + ' 轮';
+      older.hidden = !directory.hasMore;
+      older.disabled = directory.loading;
+      older.textContent = directory.loading ? '…' : directory.error ? '↻' : '⌃';
+      older.title = directory.error ? directory.error + ' ' + action : action;
+      older.setAttribute('aria-label', directory.loading ? '正在加载目录' : action);
+      list.element.setAttribute('aria-busy', String(directory.loading));
+    }
+    nav.hidden = prefs.hidden || (!list.items.length && (!directory || older.hidden));
     status.hidden = prefs.hidden;
     const answers = prefs.messageRole === 'assistant';
     nav.setAttribute('aria-label', answers ? '对话回答' : '对话提问');
@@ -126,7 +148,7 @@ export function mountRail(
     const ticks: NavigationItem[] = [];
     let question: MessageId | null = null;
     tickForMessage.clear();
-    for (const item of indexedItems) {
+    for (const item of directory?.messagesWith(indexedItems) ?? indexedItems) {
       if (item.conversationId !== conversationId) continue;
       if (item.role === role) {
         ticks.push(item);
@@ -139,7 +161,16 @@ export function mountRail(
     list.setItems(ticks);
     if (list.indexOf(cursor) < 0) cursor = null;
     updateChrome();
-    if (!followReading() && oldPosition !== list.indexOf(anchor)) list.ensureVisible(anchor);
+    if (!followReading() && !browsingEarlier && oldPosition !== list.indexOf(anchor)) list.ensureVisible(anchor);
+    if (requestedEarlier && directory && !directory.loading) {
+      requestedEarlier = false;
+      if (!directory.error) {
+        browsingEarlier = true;
+        cursor = null;
+        hidePreview();
+        list.element.scrollTop = 0;
+      }
+    }
     render();
     const shown = list.items[list.indexOf(previewId)];
     if (shown) showPreview(shown);
@@ -317,12 +348,14 @@ export function mountRail(
     let lastHeight: number | undefined;
     const resize = new win.ResizeObserver(() => {
       const height = list.element.clientHeight;
-      if (lastHeight !== undefined && height !== lastHeight) list.ensureVisible(cursor ?? active);
+      if (lastHeight !== undefined && height !== lastHeight && !browsingEarlier) list.ensureVisible(cursor ?? active);
       lastHeight = height;
       scheduleRender();
     });
     resize.observe(list.element);
+    const unsubscribe = directory?.subscribe(updateItems);
     signal.addEventListener('abort', () => {
+      unsubscribe?.();
       pending?.abort();
       resize.disconnect();
       win.cancelAnimationFrame(frame);

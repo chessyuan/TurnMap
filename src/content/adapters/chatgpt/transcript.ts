@@ -1,4 +1,5 @@
-import type { ConversationMessage, ConversationMetadata, ErrorCode, HistoryTranscript, Result } from '../../../shared';
+import type { ConversationMessage, ConversationMetadata, ErrorCode, HistoryTranscript, NavigationItem, Result } from '../../../shared';
+import { messagePreview } from '../../../shared/indexing/text';
 
 export const site = 'https://chatgpt.com';
 export const object = (value: unknown): value is Record<string, unknown> =>
@@ -84,30 +85,58 @@ function bodyText(content: Record<string, unknown>, attachments: unknown) {
   return { text: lines.join('\n'), omittedParts };
 }
 
+function visibleMessage(message: unknown) {
+  if (!object(message) || !object(message.author) || !textId(message.author.role)) return incomplete();
+  const role = message.author.role;
+  const details = object(message.metadata) ? message.metadata : {};
+  if (details.is_visually_hidden_from_conversation === true || details.is_user_system_message === true ||
+    details.is_visually_hidden_reasoning_group === true || details.is_contextual_answers_system_message === true) return null;
+  if (role === 'tool' || role === 'system' || role === 'developer') return null;
+  if (role !== 'user' && role !== 'assistant') return incomplete();
+  const channel = message.channel ?? details.channel;
+  if ((message.recipient != null && message.recipient !== 'all') || channel === 'analysis') return null;
+  const content = message.content;
+  if (!object(content)) return incomplete();
+  if (hiddenTypes.has(String(content.content_type))) return null;
+  // An unaddressed commentary preamble can be a user-visible progress message.
+  // Commentary directed to a tool or marked as part of reasoning is not public.
+  if (channel === 'commentary' && details.reasoning_status === 'is_reasoning') return null;
+  if (channel != null && channel !== 'final' && channel !== 'commentary') return incomplete();
+  if (!textId(message.id)) return incomplete();
+  return { id: message.id, role: role as ConversationMessage['role'], content, details, status: message.status };
+}
+
+/** Directory entries retain only public previews, including during an unfinished assistant turn. */
+export function directoryItems(conversationId: string, records: readonly unknown[]): NavigationItem[] {
+  const items: NavigationItem[] = [];
+  for (const record of records) {
+    const message = visibleMessage(record);
+    if (!message) continue;
+    let preview: string;
+    try { preview = messagePreview(bodyText(message.content, message.details.attachments).text); }
+    catch (error) {
+      if (!(error instanceof HistoryError) || error.code !== 'ADAPTER_UNAVAILABLE') throw error;
+      // A new attachment/card format may have no readable preview. Keep the real question's identity.
+      if (message.role !== 'user') continue;
+      preview = '';
+    }
+    if (!preview && message.role === 'assistant') continue;
+    items.push({ conversationId, messageId: message.id, role: message.role, preview, bookmark: null });
+  }
+  return items;
+}
+
 /** Projects only messages the user can see. Public text and code retain their original whitespace. */
 export function projectBranch(meta: ConversationMetadata, records: readonly unknown[], source: HistoryTranscript['source']): HistoryTranscript {
   const messages: ConversationMessage[] = [];
   const ids = new Set<string>();
   let omittedParts = 0;
   let emptyAssistant = false;
-  for (const message of records) {
-    if (!object(message) || !object(message.author) || !textId(message.author.role)) return incomplete();
-    const role = message.author.role;
-    const details = object(message.metadata) ? message.metadata : {};
-    if (details.is_visually_hidden_from_conversation === true || details.is_user_system_message === true ||
-      details.is_visually_hidden_reasoning_group === true || details.is_contextual_answers_system_message === true) continue;
-    if (role === 'tool' || role === 'system' || role === 'developer') continue;
-    if (role !== 'user' && role !== 'assistant') return incomplete();
-    const channel = message.channel ?? details.channel;
-    if ((message.recipient != null && message.recipient !== 'all') || channel === 'analysis') continue;
-    const content = message.content;
-    if (!object(content)) return incomplete();
-    if (hiddenTypes.has(String(content.content_type))) continue;
-    // An unaddressed commentary preamble can be a user-visible progress message.
-    // Commentary directed to a tool or marked as part of reasoning is not public.
-    if (channel === 'commentary' && details.reasoning_status === 'is_reasoning') continue;
-    if (channel != null && channel !== 'final' && channel !== 'commentary') return incomplete();
-    if (!textId(message.id) || ids.has(message.id)) return incomplete();
+  for (const record of records) {
+    const message = visibleMessage(record);
+    if (!message) continue;
+    const { role, content, details } = message;
+    if (ids.has(message.id)) return incomplete();
     ids.add(message.id);
     const body = bodyText(content, details.attachments);
     // A blank assistant text node sometimes precedes tool calls and the final answer.
@@ -128,29 +157,34 @@ export function projectBranch(meta: ConversationMetadata, records: readonly unkn
   return { metadata: meta, messages, source, omittedParts };
 }
 
+export function branchRecords(raw: unknown, expectedId?: string) {
+  if (!object(raw) || !object(raw.mapping) || !textId(raw.current_node)) return incomplete();
+  const meta = metadata(raw, expectedId);
+  const roots = Object.values(raw.mapping).filter(node => object(node) &&
+    (node.parent === null || (node.message === null && node.parent === undefined)));
+  if (roots.length !== 1) return incomplete();
+  const records: unknown[] = [];
+  const visited = new Set<string>();
+  let child: string | undefined;
+  let key: unknown = raw.current_node;
+  while (key !== null) {
+    if (!textId(key) || /^paginated-root(?:$|[:_-])/iu.test(key) || visited.has(key) || !Object.hasOwn(raw.mapping, key)) return incomplete();
+    visited.add(key);
+    const node: unknown = raw.mapping[key];
+    if (!object(node) || !Object.hasOwn(node, 'message') || (node.id !== undefined && node.id !== key)) return incomplete();
+    if (node.children !== undefined && (!Array.isArray(node.children) || (child && !node.children.includes(child)))) return incomplete();
+    if (node.message === null && node.parent != null) return incomplete();
+    if (node.message !== null) records.push(node.message);
+    // Early exports can omit parent only on their message-less root sentinel.
+    child = key;
+    key = node.message === null && node.parent === undefined ? null : node.parent;
+  }
+  return { meta, records: records.reverse() };
+}
+
 export function parseHistoryTranscript(raw: unknown, source: HistoryTranscript['source'], expectedId?: string): Result<HistoryTranscript> {
   try {
-    if (!object(raw) || !object(raw.mapping) || !textId(raw.current_node)) return incomplete();
-    const meta = metadata(raw, expectedId);
-    const roots = Object.values(raw.mapping).filter(node => object(node) &&
-      (node.parent === null || (node.message === null && node.parent === undefined)));
-    if (roots.length !== 1) return incomplete();
-    const records: unknown[] = [];
-    const visited = new Set<string>();
-    let child: string | undefined;
-    let key: unknown = raw.current_node;
-    while (key !== null) {
-      if (!textId(key) || /^paginated-root(?:$|[:_-])/iu.test(key) || visited.has(key) || !Object.hasOwn(raw.mapping, key)) return incomplete();
-      visited.add(key);
-      const node: unknown = raw.mapping[key];
-      if (!object(node) || !Object.hasOwn(node, 'message') || (node.id !== undefined && node.id !== key)) return incomplete();
-      if (node.children !== undefined && (!Array.isArray(node.children) || (child && !node.children.includes(child)))) return incomplete();
-      if (node.message === null && node.parent != null) return incomplete();
-      if (node.message !== null) records.push(node.message);
-      // Early exports can omit parent only on their message-less root sentinel.
-      child = key;
-      key = node.message === null && node.parent === undefined ? null : node.parent;
-    }
-    return { ok: true, value: projectBranch(meta, records.reverse(), source) };
+    const { meta, records } = branchRecords(raw, expectedId);
+    return { ok: true, value: projectBranch(meta, records, source) };
   } catch (error) { return asFailure(error); }
 }

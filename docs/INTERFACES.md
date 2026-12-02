@@ -74,6 +74,8 @@
 
 ## 搜索与定位
 
+右侧刻度可使用会话内的 `TurnDirectory`。它从当前会话分支读取有序消息 ID 和最多 120 个 Unicode 码点的预览，首次和每次主动加载按用户提问数计量。`directoryBatchSize` 是 1–100 的整数，旧设置补入默认值 15。目录经验证的消息可交给同一定位服务，标题仍按原索引验证。会话切换会取消读取和订阅，读取失败保留已到达的窗口。
+
 - `SearchService.search(query, signal?) → Result<SearchPage>`。B 在指定会话的已索引记录上查询。v1 默认对去首尾空白的非空查询做区分大小写的字面子串匹配，可按角色过滤。每条消息最多一个命中，按索引顺序返回。
 - 每个 `SearchHit` 包含 MessageRef、角色、含首个匹配的纯文本 excerpt，以及 excerpt 内高亮区间。区间使用 UTF-16、左闭右开、升序且互不重叠，可直接用 `excerpt.slice(start, end)`。UI 将文本作为文本节点渲染。
 - readMessages 和 search 的 limit 均为 1–100 的整数。返回的 nextCursor 为不透明字符串或 null，绑定操作、会话与修订，搜索游标额外绑定查询和角色。参数不匹配或游标损坏返回 INVALID_INPUT，修订过期返回 STALE_CURSOR。零命中返回空 hits 与 null 游标。未知会话返回 NOT_FOUND。响应的 messageCount 表示当时已收录的消息总数。

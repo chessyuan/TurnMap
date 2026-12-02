@@ -6,7 +6,7 @@ import { ScrollAttempts, scrollContainer, visibleBounds, waitForLayout } from '.
 import { IndexedScroll } from './seek';
 import { findTurnShell, TurnReader, type NodeOwners } from './turns';
 
-export type ReadMessageOrder = (id: string, signal?: AbortSignal) => Promise<Result<readonly string[]>>;
+export type ReadMessageOrder = (id: string, signal: AbortSignal, messageId: string) => Promise<Result<readonly string[]>>;
 const notRendered = (): Result<never> => ({ ok: false, error: problem('NOT_RENDERED') });
 const activeJumps = new WeakMap<Document, () => void>();
 const center = { block: 'center', inline: 'nearest', behavior: 'instant' } as const;
@@ -150,7 +150,7 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
         // Keep watching the route, deadline and DOM even if the worker is slow to wake.
         if (!orderRequest) {
           orderRequest = new AbortController();
-          void readOrder(target.conversationId, orderRequest.signal).then(
+          void readOrder(target.conversationId, orderRequest.signal, target.messageId).then(
             result => { order = result; },
             () => { order = { ok: false, error: problem('UNAVAILABLE') }; },
           );

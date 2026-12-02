@@ -64,4 +64,6 @@ flowchart LR
 
 账号目录按来源报告覆盖情况。适配器在普通、归档和项目列表之间按会话 ID 去重，网络目录不完整时可补充原聊天页面和侧栏中可验证的会话链接。通过链接选取的正文先检查会话身份。离线 ZIP 读取器只展开会话 JSON 分卷及包含这些分卷的 Conversations 子包，校验分卷后一次性更新小窗内的文件目录。
 
+0.2.6 在打开聊天时为右侧刻度读取当前分支的一批提问。首次同源 GET 带上轮数，更早一页按站点返回的游标从该会话的 `/messages` 读取。旧站点若返回完整消息树，沿当前节点的父链生成预览并在标签页内分批展示。每个会话单独保存短预览、游标和展开范围。正文的 DOM 采集与本地全文检索继续独立工作。目录只在用户选中消息时调用导航服务。[ChatGPT 网页分页实现](https://chatgpt.com/cdn/assets/startup-v2/optimized/assets/337882.38be049a4e.js)
+
 TypeScript 开启 strict、精确可选属性和索引访问检查。esbuild 将内容脚本、Worker 和选项页入口打包，并将页面 HTML、样式和 manifest 复制到 `dist/`。Vitest 检查模块契约，Playwright 在专用持久 Chromium 中加载构建产物。[Playwright 扩展测试](https://playwright.dev/docs/chrome-extensions)

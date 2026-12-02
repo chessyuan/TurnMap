@@ -1,4 +1,4 @@
-import { normalizeSettings, type FeatureDataService, type TurnMapSettings } from '../../../shared';
+import { DEFAULT_SETTINGS, normalizeSettings, type FeatureDataService, type TurnMapSettings } from '../../../shared';
 import { action, element, field, group, notice, option, problem, report } from './controls';
 
 type ChoiceKey = 'theme' | 'side' | 'messageRole' | 'density' | 'previewLength';
@@ -40,6 +40,13 @@ export function mountSettings(root: HTMLElement, data: Pick<FeatureDataService, 
   toggle(appearance, 'searchButtonVisible', '显示悬浮搜索按钮');
   toggle(reading, 'railVisible', '显示轨道');
   select(reading, 'density', '刻度密度', [['compact', '紧凑'], ['standard', '标准'], ['comfortable', '宽松']]);
+  const batch = element(doc, 'input', 'key-input');
+  batch.type = 'number';
+  batch.min = '1';
+  batch.max = '100';
+  batch.step = '1';
+  batch.addEventListener('change', () => { void save({ directoryBatchSize: batch.valueAsNumber }); });
+  reading.append(field(doc, '每批加载轮数', batch, '默认 15 轮，可设 1–100。点击刻度上方的箭头可加载更早的提问。'));
   toggle(reading, 'previewEnabled', '显示预览卡片');
   select(reading, 'previewLength', '预览内容长度', [['short', '简短'], ['standard', '标准'], ['long', '详细']]);
 
@@ -74,6 +81,8 @@ export function mountSettings(root: HTMLElement, data: Pick<FeatureDataService, 
   root.append(appearance, reading, shortcuts, status);
 
   function paint() {
+    batch.disabled = busy || !current;
+    batch.value = String(current?.directoryBatchSize ?? DEFAULT_SETTINGS.directoryBatchSize);
     for (const [key, input] of inputs) {
       input.disabled = busy || !current || (key === 'previewLength' && !current.previewEnabled);
       if (!current) continue;
@@ -95,7 +104,7 @@ export function mountSettings(root: HTMLElement, data: Pick<FeatureDataService, 
     report(status, '正在保存设置…');
     const atStart = observed;
     // Keep the user's selection visible while the write is in flight.
-    for (const input of [...inputs.values(), ...shortcutInputs.values(), submit]) input.disabled = true;
+    for (const input of [...inputs.values(), ...shortcutInputs.values(), batch, submit]) input.disabled = true;
     try {
       const result = await data.updateSettings(patch, signal);
       if (signal.aborted) return;

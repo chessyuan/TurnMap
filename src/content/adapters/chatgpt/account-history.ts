@@ -1,7 +1,8 @@
 import type { ConversationHistorySource, ConversationMetadata, HistoryCatalog, HistoryTranscript, Result, TurnMapError } from '../../../shared';
 import { readCatalogPages } from './catalog-pages';
-import { visibleConversations } from './page';
-import { asFailure, chatId, HistoryError, incomplete, metadata, object, parseHistoryTranscript, projectBranch, site, textId } from './transcript';
+import { boundPage, visibleConversations } from './page';
+import { asFailure, branchRecords, chatId, directoryItems, HistoryError, incomplete, metadata, object, parseHistoryTranscript, projectBranch, site, textId } from './transcript';
+import type { DirectoryPage } from './turn-directory';
 
 export { parseHistoryTranscript } from './transcript';
 
@@ -44,7 +45,7 @@ async function getJson(path: string, signal: AbortSignal, headers: Headers): Pro
   }
 }
 
-async function inSession<T>(signal: AbortSignal, run: (get: Reader) => Promise<T>): Promise<Result<T>> {
+async function inSession<T>(signal: AbortSignal, run: (get: Reader) => Promise<T>, scope?: Record<string, string>): Promise<Result<T>> {
   try {
     if (signal.aborted) throw cancelled();
     if (window.top !== window || window.location.origin !== site) {
@@ -53,7 +54,7 @@ async function inSession<T>(signal: AbortSignal, run: (get: Reader) => Promise<T
     // The web app's current workspace and credentials stay in this operation on the site.
     const session = await getJson('/api/auth/session', signal, new Headers({ Accept: 'application/json' }));
     if (!object(session) || !textId(session.accessToken)) throw new HttpFailure(401);
-    const headers = new Headers({ Accept: 'application/json', Authorization: 'Bearer ' + session.accessToken });
+    const headers = new Headers({ ...scope, Accept: 'application/json', Authorization: 'Bearer ' + session.accessToken });
     if (object(session.account) && chatId(session.account.id)) headers.set('ChatGPT-Account-ID', session.account.id);
     return { ok: true, value: await run(path => getJson(path, signal, headers)) };
   } catch (error) { return asFailure(error); }
@@ -132,21 +133,59 @@ async function accountCatalog(signal: AbortSignal, partial: boolean): Promise<Re
 }
 
 type Page = { rows: Record<string, unknown>[]; before: string | null; tip: string | null; title: string | null };
-function historyPage(raw: unknown, id: string, latest: boolean): Page {
-  if (!object(raw) || !Array.isArray(raw.messages) || !object(raw.page_info)) return incomplete();
+function historyPage(raw: unknown, id: string, latest: boolean, allowMissingNext = false): Page {
+  if (!object(raw)) return incomplete();
   if (raw.conversation_id != null || raw.id != null) metadata(raw, id);
-  const info = raw.page_info;
-  if (typeof info.has_previous_page !== 'boolean' || typeof info.has_next_page !== 'boolean' ||
+  const data = object(raw.conversation) ? raw.conversation : raw;
+  if (data !== raw && (data.conversation_id != null || data.id != null)) metadata(data, id);
+  const info = data.page_info ?? raw.page_info;
+  if (!Array.isArray(data.messages) || !object(info) || typeof info.has_previous_page !== 'boolean' ||
+    (typeof info.has_next_page !== 'boolean' && !(allowMissingNext && info.has_next_page === undefined)) ||
     (latest && info.has_next_page) || (info.has_previous_page && !textId(info.start_cursor))) return incomplete();
   const rows: Record<string, unknown>[] = [];
   const ids = new Set<string>();
-  for (const row of raw.messages) {
+  for (const record of data.messages) {
+    const row = object(record) && object(record.message) ? record.message : record;
     if (!object(row) || !textId(row.id) || ids.has(row.id)) return incomplete();
     ids.add(row.id);
     rows.push(row);
   }
   return { rows, before: info.has_previous_page ? String(info.start_cursor) : null,
-    tip: textId(raw.current_node) ? raw.current_node : null, title: typeof raw.title === 'string' ? raw.title : null };
+    tip: textId(data.current_node) ? data.current_node : null, title: typeof data.title === 'string' ? data.title : null };
+}
+
+/** One bounded read of the active conversation. Older pages use the web client's /messages cursor route. */
+export function readDirectoryPage(id: string, before: string | null, size: number, owner: string | null,
+  signal: AbortSignal): Promise<Result<DirectoryPage>> {
+  const active = boundPage(document, id, signal);
+  if (!active.ok) return Promise.resolve(active);
+  const project = /^\/g\/(g-p-[\w-]+)\/c\//u.exec(location.pathname)?.[1];
+  const scope: Record<string, string> = {};
+  if (project) scope['ChatGPT-Project-ID'] = project;
+  if (owner && chatId(owner)) scope['ChatGPT-Conv-Owner-ID'] = owner;
+  return inSession(signal, async get => {
+    const path = '/backend-api/conversations/' + encodeURIComponent(id);
+    const query = new URLSearchParams({ num_turns: String(size), include_has_versions: 'true' });
+    if (before) query.set('before', before);
+    let raw: unknown;
+    try { raw = await get(path + (before ? '/messages?' : '?') + query); }
+    catch (error) {
+      if (before || !(error instanceof HttpFailure) || ![400, 404, 405].includes(error.status)) throw error;
+      raw = await get('/backend-api/conversation/' + encodeURIComponent(id));
+    }
+    if (!object(raw)) return incomplete();
+    if (raw.conversation_id != null || raw.id != null) metadata(raw, id);
+    const data = object(raw.conversation) ? raw.conversation : raw;
+    if (object(data.mapping)) {
+      if (before) return changed();
+      const records = branchRecords(data, id);
+      return { items: directoryItems(id, records.records), before: null, tip: String(data.current_node), owner: null };
+    }
+    const page = historyPage(raw, id, !before, true);
+    const sourceOwner = data.owner ?? data.conversation_owner ?? data.conversation_owner_id ?? data.owner_id ?? raw.owner;
+    const ownerId = object(sourceOwner) ? sourceOwner.id : sourceOwner;
+    return { items: directoryItems(id, page.rows), before: page.before, tip: page.tip, owner: chatId(ownerId) ? ownerId : owner };
+  }, scope);
 }
 
 async function pagedTranscript(get: Reader, id: string, knownTitle: string | null): Promise<HistoryTranscript> {
