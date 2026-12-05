@@ -94,6 +94,29 @@ test('uses one native message link and makes no return trips during long-answer 
     .toEqual({ query: '?keep=1', hash: '#kept', entries });
 });
 
+for (const onScreen of [true, false]) test('locates a mounted new prompt before native indexing, initially on screen: ' + onScreen, async ({ page }) => {
+  await openTimeline(page, true);
+  const live = page.getByRole('option', { name: '提问 25，刚刚发送', exact: true });
+  await page.locator('#feed').evaluate((feed, onScreen) => {
+    const footer = feed.querySelector('footer')!;
+    const prompt = document.createElement('p');
+    prompt.dataset.messageId = 'just-sent';
+    prompt.dataset.messageAuthorRole = 'user';
+    prompt.textContent = '刚刚发送';
+    footer.before(prompt);
+    if (onScreen) prompt.scrollIntoView({ block: 'center' });
+    // This host has no entry for the freshly committed message in its native route table.
+  }, onScreen);
+  await expect(live).toHaveAttribute('href', /messageId=just-sent/);
+  const prompt = page.locator('[data-message-id="just-sent"]');
+  if (onScreen) await expect(prompt).toBeInViewport({ ratio: 1 });
+  else await expect(prompt).not.toBeInViewport();
+  await live.click();
+  await expect(prompt).toBeInViewport({ ratio: 1, timeout: 1200 });
+  await expect(page.locator('.tm-rail-status')).toBeEmpty({ timeout: 1200 });
+  expect(new URL(page.url()).searchParams.has('messageId')).toBe(false);
+});
+
 test('stops correcting a legacy viewport when the host repeatedly restores a different passage', async ({ page }) => {
   const last = await openTimeline(page, false);
   const stats = await watchScroll(page);
@@ -106,6 +129,26 @@ test('stops correcting a legacy viewport when the host repeatedly restores a dif
   expect(end.returns).toBeLessThanOrEqual(2);
   expect(end.crossings).toBe(first.crossings);
   expect(end.requests).toEqual([]);
+});
+
+test('uses the native route for an offscreen historical prompt revealed by a sliding virtual window', async ({ page }) => {
+  await openTimeline(page, true);
+  await page.locator('#feed').evaluate(feed => {
+    feed.querySelector('[data-turn-key="q0"]')!.remove();
+    const historical = document.createElement('p');
+    historical.dataset.messageId = 'historic';
+    historical.dataset.messageAuthorRole = 'user';
+    historical.textContent = '已有的历史提问';
+    feed.querySelector('footer')!.before(historical);
+  });
+  const option = page.getByRole('option', { name: /已有的历史提问$/ });
+  const rail = page.getByRole('listbox', { name: '提问导航' });
+  await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', '25');
+  await rail.press('End');
+  await expect(option).toHaveAttribute('href', /messageId=historic/);
+  await option.click();
+  await expect(page).toHaveURL(/messageId=historic/);
+  await expect(page.locator('[data-message-id="historic"]')).not.toBeInViewport();
 });
 
 test('waits for the chosen duplicate to mount, preserves the draft and hands scrolling back after arrival', async ({ page }) => {

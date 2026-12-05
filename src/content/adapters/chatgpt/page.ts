@@ -60,8 +60,24 @@ export function boundPage(doc: Document, id: string, signal?: AbortSignal): Resu
   return { ok: true, value: page.value };
 }
 
+const inactivePage = '[hidden],[inert],[aria-hidden="true" i],[data-app-shell-active-page="false"],[data-app-action-timeline-scroll][role="presentation"]';
+const transcript = '[data-thread-find-target="conversation"]';
+const owner = '[data-conversation-id],[data-chatgpt-conversation-selection-target]';
+
+export function activePage(element: Element) { return !element.closest(inactivePage); }
+
+/** The app can retain a second copy of the chat during client-side navigation. */
 export function conversationRoot(doc: Document): Element | null {
-  const timeline = doc.querySelector('[data-app-action-timeline-scroll][role="region"]');
-  return timeline?.querySelector('[data-thread-find-target="conversation"]') ?? timeline ??
-    doc.querySelector('[data-thread-find-target="conversation"]') ?? doc.querySelector('main,[role="main"]');
+  const page = currentPage(doc);
+  const id = page.ok ? page.value?.conversationId : null;
+  const timeline = '[data-app-action-timeline-scroll][role="region"]';
+  function eligible(element: Element) {
+    const tagged = element.closest(owner);
+    const key = tagged?.getAttribute('data-conversation-id') || tagged?.getAttribute('data-chatgpt-conversation-selection-target');
+    return (!key || key === id) && activePage(element);
+  }
+  const threads = Array.from(doc.querySelectorAll(transcript)).filter(eligible);
+  return threads.find(el => el.closest(owner)) ?? threads.find(el => el.closest(timeline)) ??
+    Array.from(doc.querySelectorAll(timeline)).find(eligible) ?? threads[0] ??
+    Array.from(doc.querySelectorAll('main,[role="main"]')).find(eligible) ?? null;
 }

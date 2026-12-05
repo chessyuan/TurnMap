@@ -25,7 +25,7 @@ function alignMessage(doc: Document, element: Element, scroller: Element) {
 }
 
 export async function revealMessage(doc: Document, target: MessageRef, owners: NodeOwners, signal?: AbortSignal,
-  readOrder?: ReadMessageOrder): Promise<Result<void>> {
+  readOrder?: ReadMessageOrder, newlyAppended = false): Promise<Result<void>> {
   const page = boundPage(doc, target?.conversationId, signal);
   if (!page.ok) return page;
   if (typeof target.messageId !== 'string' || !target.messageId.trim() ||
@@ -43,7 +43,7 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
   const reader = new TurnReader(target.conversationId, owners);
   const href = nativeMessageLink(doc, target);
   if (href) {
-    try { return await followNativeLink(doc, target, href, reader, life.signal); }
+    try { return await followNativeLink(doc, target, href, reader, life.signal, newlyAppended); }
     finally { stop(); }
   }
   const attempts = new ScrollAttempts();

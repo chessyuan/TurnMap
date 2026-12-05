@@ -120,7 +120,6 @@ export function watchConversationDom(doc: Document, id: string, signal: AbortSig
   if (!view) { fail(problem('ADAPTER_UNAVAILABLE')); return () => {}; }
   let stopped = false;
   let routeTimer: number | undefined;
-  let mountTimer: number | undefined;
   let lastRoot: Element | null = null;
   let initial = true;
   const observer = new view.MutationObserver((records) => refresh(records));
@@ -135,7 +134,6 @@ export function watchConversationDom(doc: Document, id: string, signal: AbortSig
     stopped = true;
     observer.disconnect();
     view!.clearInterval(routeTimer);
-    view!.clearTimeout(mountTimer);
     view!.removeEventListener('popstate', checkRoute);
     view!.removeEventListener('hashchange', checkRoute);
     navigation?.removeEventListener('currententrychange', checkRoute);
@@ -148,9 +146,6 @@ export function watchConversationDom(doc: Document, id: string, signal: AbortSig
     try {
       const root = conversationRoot(doc);
       if (!root) {
-        if (mountTimer === undefined) mountTimer = view!.setTimeout(() => {
-          stop(); fail(problem('ADAPTER_UNAVAILABLE'));
-        }, 5_000);
         if (initial || lastRoot) {
           initial = false;
           lastRoot = null;
@@ -158,8 +153,6 @@ export function watchConversationDom(doc: Document, id: string, signal: AbortSig
         }
         return;
       }
-      view!.clearTimeout(mountTimer);
-      mountTimer = undefined;
       if (!initial && root === lastRoot && !records.some((r) => root.contains(r.target)
         || r.target.contains(root) || doc.head?.contains(r.target))) return;
       lastRoot = root;
@@ -185,7 +178,7 @@ export function watchConversationDom(doc: Document, id: string, signal: AbortSig
       'data-thread-find-target', 'data-conversation-id',
       'data-message-id', 'data-message-author-role', 'data-chatgpt-search-unit-key', 'data-chatgpt-search-message-ids',
       'data-content-search-unit-key', 'data-response-body', 'data-user-message-bubble',
-      'data-app-action-timeline-scroll', 'data-chatgpt-conversation-selection-target',
+      'data-app-action-timeline-scroll', 'data-app-shell-active-page', 'data-chatgpt-conversation-selection-target',
       'data-message-content', 'data-message-content-type', 'data-message-channel', 'data-channel', 'data-message-status',
       'data-is-streaming', 'data-is-thinking', 'data-first-message-id', 'data-attachment-name', 'data-filename',
     ],

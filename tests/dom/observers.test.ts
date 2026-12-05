@@ -14,6 +14,59 @@ it('starts cold and supports a main container mounted after the route', async ()
   expect(ids(await stream.next())).toEqual(['m']);
 });
 
+it('resumes live capture and reading after the route shell takes over five seconds to mount', async () => {
+  vi.useFakeTimers();
+  document.body.replaceChildren();
+  const stream = observe();
+  const reading = stream.adapter.watchReading!('example', stream.ctrl.signal)[Symbol.asyncIterator]();
+  expect(ids(await stream.next())).toEqual([]);
+  expect(await reading.next()).toMatchObject({ value: { ok: true, value: null } });
+  await vi.advanceTimersByTimeAsync(8_000);
+  const main = document.createElement('main');
+  const row = turn('sent', 'sent prompt');
+  vi.spyOn(row.firstElementChild!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 60, 240, 40));
+  main.append(row);
+  document.body.append(main);
+  await vi.advanceTimersByTimeAsync(64);
+  expect(ids(await stream.next())).toEqual(['sent']);
+  expect(await reading.next()).toMatchObject({ value: { ok: true, value: { messageId: 'sent' } } });
+});
+
+it('collects from the active transcript when an earlier offstage copy of this chat remains mounted', async () => {
+  const stale = document.createElement('section');
+  stale.dataset.appShellActivePage = 'false';
+  stale.innerHTML = '<div data-app-action-timeline-scroll role="region"><div data-thread-find-target="conversation"></div></div>';
+  stale.firstElementChild!.firstElementChild!.append(turn('first', 'first question'));
+  const active = stale.cloneNode(true) as HTMLElement;
+  active.dataset.appShellActivePage = 'true';
+  active.firstElementChild!.firstElementChild!.append(turn('second', 'now on the active page'));
+  document.body.replaceChildren(stale, active);
+  expect(ids(await observe().next())).toEqual(['first', 'second']);
+});
+
+it('selects the bound route and switches copies on shell-attribute changes alone', async () => {
+  function frame(id: string, active: boolean) {
+    const shell = document.createElement('section');
+    shell.dataset.appShellActivePage = String(active);
+    const root = document.createElement('div');
+    root.dataset.chatgptConversationSelectionTarget = id;
+    root.dataset.threadFindTarget = 'conversation';
+    root.append(turn('shared', 'same ID in both copies'));
+    shell.append(root);
+    return shell;
+  }
+  const other = frame('another-chat', true);
+  other.firstElementChild!.append(turn('foreign', 'other chat'));
+  const outgoing = frame('example', true), incoming = frame('example', false);
+  incoming.firstElementChild!.append(turn('new', 'now visible'));
+  document.body.replaceChildren(other, outgoing, incoming);
+  const stream = observe();
+  expect(ids(await stream.next())).toEqual(['shared']);
+  outgoing.dataset.appShellActivePage = 'false';
+  incoming.dataset.appShellActivePage = 'true';
+  expect(ids(await stream.next())).toEqual(['shared','new']);
+});
+
 it('retains each rendered virtual window while the consumer is busy', async () => {
   const a = turn('a', 'old');
   const b = turn('b', 'middle');
@@ -36,6 +89,23 @@ it('retains each rendered virtual window while the consumer is busy', async () =
   expect([first, second, third, fourth].map(ids)).toEqual([['b','c'],['b'],['a','b'],['a']]);
   expect(first.messages[1]?.text).toBe('latest');
   expect(fourth.observedAt).toBeGreaterThan(first.observedAt);
+});
+
+it('delivers live observations immediately while the ordered consumer is paused', async () => {
+  thread().append(turn('old', 'first'));
+  const life = controller();
+  const seen = vi.fn();
+  const iter = createChatGPTAdapter(document).observe('example', life.signal, seen)[Symbol.asyncIterator]();
+  const initial = (await iter.next()).value;
+  expect(seen).toHaveBeenCalledWith(initial.value);
+  thread().append(turn('sent', 'just sent'));
+  await delivered();
+  expect(seen.mock.lastCall?.[0].messages.map((m: { messageId: string }) => m.messageId)).toEqual(['old','sent']);
+  expect((await iter.next()).value.value).toBe(seen.mock.lastCall?.[0]);
+  life.abort();
+  thread().append(turn('late', 'other route'));
+  await delivered();
+  expect(seen).toHaveBeenCalledTimes(2);
 });
 
 it('uses a witnessed adjacent sibling to order a disjoint replacement in one render', async () => {

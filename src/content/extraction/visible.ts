@@ -4,6 +4,7 @@ const excluded = [
   '[hidden]', '[inert]', '[aria-hidden="true" i]', '[data-state="closed"]', '[contenteditable="true"]', '[contenteditable="plaintext-only"]',
   '.sr-only', '.visually-hidden', 'nav', 'aside', 'dialog', '[role="dialog"]', '[role="toolbar"]',
   '[data-message-author-role]:not([data-message-author-role="user"]):not([data-message-author-role="assistant"])',
+  '[data-app-shell-active-page="false"]', '[data-app-action-timeline-scroll][role="presentation"]',
   '[data-turn="system"]', '[data-turn="developer"]', '[data-turn="tool"]', '[data-turn="analysis"]',
   '[data-role="system"]', '[data-role="developer"]', '[data-role="tool"]',
   '[data-message-channel]:not([data-message-channel="final"])', '[data-channel]:not([data-channel="final"])',

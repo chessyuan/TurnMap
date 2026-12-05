@@ -1,18 +1,17 @@
 import type { MessageRef, Result } from '../../../shared';
 import { listenForScrollIntent } from './anchor';
-import { boundPage, problem } from './page';
+import { activePage, boundPage, problem } from './page';
 import { scrollContainer, visibleBounds, waitForLayout } from './scroll';
 import type { TurnReader } from './turns';
 
 const recognized = new WeakMap<Document, { id: string; root: Element }>();
-const inactive = '[hidden],[inert],[aria-hidden="true"],[data-app-shell-active-page="false"],[data-app-action-timeline-scroll][role="presentation"]';
 
 function transcript(doc: Document, id: string) {
   const prior = recognized.get(doc);
   if (prior?.id === id && prior.root.isConnected &&
-      prior.root.getAttribute('data-chatgpt-conversation-selection-target') === id && !prior.root.closest(inactive)) return prior.root;
+      prior.root.getAttribute('data-chatgpt-conversation-selection-target') === id && activePage(prior.root)) return prior.root;
   const selector = '[data-thread-find-target="conversation"][data-chatgpt-conversation-selection-target="' + CSS.escape(id) + '"]';
-  const root = Array.from(doc.querySelectorAll(selector)).find(el => !el.closest(inactive));
+  const root = Array.from(doc.querySelectorAll(selector)).find(activePage);
   if (root) recognized.set(doc, { id, root });
   return root;
 }
@@ -47,7 +46,7 @@ function readingStartVisible(doc: Document, element: Element) {
 }
 
 export async function followNativeLink(doc: Document, target: MessageRef, href: string, reader: TurnReader,
-  signal: AbortSignal): Promise<Result<void>> {
+  signal: AbortSignal, newlyAppended = false): Promise<Result<void>> {
   const view = doc.defaultView!;
   const url = new URL(href);
   const inputs = new AbortController();
@@ -69,6 +68,26 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
   try {
     const start = boundPage(doc, target.conversationId, active);
     if (!start.ok) return start;
+    // A sent bubble can be visible before the site's message route knows its ID.
+    // Confirm the exact mounted prompt across layout frames without starting a route.
+    if (!target.headingId && !new URL(doc.location.href).searchParams.has('messageId')) {
+      const find = () => {
+        const root = transcript(doc, target.conversationId);
+        return root && reader.find(root, target.messageId);
+      };
+      const startsOnScreen = (element: Element) => {
+        const bounds = visibleBounds(doc, element);
+        return bounds && element.getBoundingClientRect().top >= bounds.top - 2 && readingStartVisible(doc, element);
+      };
+      const before = find();
+      if (before && (startsOnScreen(before) || newlyAppended)) {
+        if (!startsOnScreen(before)) before.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' });
+        await waitForLayout(view, 24, active);
+        const current = boundPage(doc, target.conversationId, active);
+        if (!current.ok) return current;
+        if (before === find() && startsOnScreen(before)) return { ok: true, value: undefined };
+      }
+    }
     if (doc.location.href !== url.href) {
       sent = true;
       notifyRouter(view, url);

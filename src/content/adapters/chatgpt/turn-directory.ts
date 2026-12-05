@@ -13,6 +13,12 @@ export interface DirectoryPage {
 type ReadPage = (id: string, before: string | null, size: number, owner: string | null,
   signal: AbortSignal) => Promise<Result<DirectoryPage>>;
 
+function afterMessage(rows: readonly NavigationItem[], id: string, placement?: ConversationSnapshot['placement']) {
+  const at = rows.findIndex(row => row.messageId === id);
+  if (at >= 0) return rows.slice(at + 1);
+  return placement?.kind === 'after' && placement.anchorId === id ? rows : [];
+}
+
 /** Join two ordered windows at shared IDs without guessing the order of two independent gaps. */
 function joinWindows(known: readonly NavigationItem[], incoming: readonly NavigationItem[]) {
   const positions = new Map(known.map((row, i) => [row.messageId, i]));
@@ -54,6 +60,7 @@ export class ConversationDirectory implements TurnDirectory {
   private request: AbortController | undefined;
   private lastObservation = -Infinity;
   private lastWindow: readonly NavigationItem[] = [];
+  private beforeHead: readonly NavigationItem[] = [];
   private activeSuffix: Set<string> | undefined;
   private pendingCheck: string | undefined;
   private verifiedOrder: Map<string, number> | undefined;
@@ -79,6 +86,9 @@ export class ConversationDirectory implements TurnDirectory {
 
   /** Use confirmed branch order, while retaining edits and new messages observed by the page. */
   messagesWith(local: readonly NavigationItem[]): readonly NavigationItem[] {
+    if (!this.messages.length && this.beforeHead.length && !this.pendingCheck && !this.activeSuffix) {
+      return !local.length ? this.beforeHead : joinWindows(this.beforeHead, local) ?? this.beforeHead;
+    }
     if (!this.items.length) return this.activeSuffix || this.pendingCheck ? [] : local;
     const byId = new Map(local.map(item => [item.messageId, item]));
     const result = this.items.map(item => byId.get(item.messageId) ?? item);
@@ -104,6 +114,7 @@ export class ConversationDirectory implements TurnDirectory {
     if (!snapshot.messages.length) return;
     if (snapshot.branchCheck && !snapshot.branchSwitch) {
       this.pendingCheck = snapshot.branchCheck.previousMessageId;
+      this.beforeHead = [];
       this.cancelReads();
       this.notify();
       return;
@@ -127,6 +138,7 @@ export class ConversationDirectory implements TurnDirectory {
     if (fork) {
       const pivot = rows.findIndex(row => row.messageId === fork.nextMessageId);
       if (pivot < 0 || rows.some(row => row.messageId === fork.previousMessageId)) return;
+      this.beforeHead = [];
       const prior = this.messages.length ? this.messages : this.lastWindow;
       const old = prior.findIndex(row => row.messageId === fork.previousMessageId);
       const previous = prior.findIndex(row => row.messageId === fork.predecessorId);
@@ -171,26 +183,26 @@ export class ConversationDirectory implements TurnDirectory {
       this.publish();
       this.notify();
       if (this.started) void this.fill(true);
-    } else if (this.messages.length && !rows.some(row => this.retired.has(row.messageId))) {
-      const tail = this.messages.at(-1)!.messageId;
-      const last = rows.findIndex(row => row.messageId === tail);
-      const after = snapshot.placement.kind === 'after' && snapshot.placement.anchorId === tail;
-      const appended = last >= 0 || after ? rows.slice(last + 1) : [];
-      if (appended.length) {
-        const known = new Set(this.messages.map(row => row.messageId));
-        if (appended.every(row => !known.has(row.messageId))) {
-          for (const row of appended) {
-            this.activeSuffix?.add(row.messageId);
-            if (this.verifiedOrder && !this.verifiedOrder.has(row.messageId)) this.verifiedOrder.set(row.messageId, this.verifiedOrder.size);
-          }
-          this.replace([...this.messages, ...appended]);
-          // New turns do not close previously opened turns.
-          const users = appended.filter(row => row.role === 'user').length;
-          activity ||= users > 0;
-          this.goal += users;
-          this.publish();
-          this.notify();
-        }
+    } else if (!this.messages.length) {
+      const previous = this.beforeHead;
+      if (snapshot.placement.kind === 'after' && previous.at(-1)?.messageId === snapshot.placement.anchorId) {
+        this.beforeHead = [...previous, ...rows];
+      } else if (snapshot.placement.kind === 'before' && previous[0]?.messageId === snapshot.placement.anchorId) {
+        this.beforeHead = [...rows, ...previous];
+      } else this.beforeHead = joinWindows(rows, previous) ?? rows;
+      if (this.beforeHead.length !== previous.length || this.beforeHead.some((row, i) => {
+        const old = previous[i]!;
+        return row.messageId !== old.messageId || row.preview !== old.preview || row.role !== old.role;
+      })) {
+        this.publish();
+        this.notify();
+      }
+    } else if (!rows.some(row => this.retired.has(row.messageId))) {
+      const added = this.extendFromDom(rows, snapshot.placement);
+      if (added !== undefined) {
+        activity ||= added > 0;
+        this.publish();
+        this.notify();
       }
     }
     this.lastWindow = rows;
@@ -198,6 +210,46 @@ export class ConversationDirectory implements TurnDirectory {
       this.checkedOnActivity = true;
       this.refreshHead();
     }
+  }
+
+  private extendFromDom(rows: readonly NavigationItem[], placement?: ConversationSnapshot['placement']) {
+    const tail = this.messages.at(-1)?.messageId;
+    if (!tail || rows.at(-1)?.messageId === tail) return;
+    let prefix = this.messages;
+    let appended = afterMessage(rows, tail, placement);
+    if (!appended.length) {
+      // One rendered assistant unit can represent several account messages and carry a different final ID.
+      // Only this active DOM window (possibly joined at its previous visible tail) can attest a follow-up.
+      const question = this.turns.at(-1);
+      if (question === undefined) return;
+      const id = this.messages[question]!.messageId;
+      let mounted = rows;
+      if (!rows.some(row => row.messageId === id)) {
+        const prior = this.lastWindow.at(-1)?.messageId;
+        if (!prior || !this.lastWindow.some(row => row.messageId === id)) return;
+        const extension = afterMessage(rows, prior, placement);
+        if (!extension.length) return;
+        mounted = [...this.lastWindow, ...extension];
+      }
+      const anchor = mounted.findIndex(row => row.messageId === id);
+      const next = mounted.findIndex((row, i) => i > anchor && row.role === 'user');
+      if (next < 0) return;
+      const inAccount = this.messages.slice(question + 1);
+      const onPage = mounted.slice(anchor + 1, next);
+      const answers = onPage.length ? joinWindows(onPage, inAccount) ?? onPage : inAccount;
+      prefix = this.messages.slice(0, question + 1).concat(answers);
+      appended = mounted.slice(next);
+    }
+    const known = new Set(this.messages.map(row => row.messageId));
+    if (appended.some(row => known.has(row.messageId) || this.retired.has(row.messageId))) return;
+    for (const row of appended) {
+      this.activeSuffix?.add(row.messageId);
+      if (this.verifiedOrder && !this.verifiedOrder.has(row.messageId)) this.verifiedOrder.set(row.messageId, this.verifiedOrder.size);
+    }
+    this.replace([...prefix, ...appended]);
+    const users = appended.filter(row => row.role === 'user').length;
+    this.goal += users;
+    return users;
   }
 
   subscribe(listener: () => void) {
@@ -215,7 +267,7 @@ export class ConversationDirectory implements TurnDirectory {
       // The leading answer of a split page belongs to a question on an older page.
       start = this.turns[Math.max(0, this.turns.length - this.goal)] ?? this.messages.length;
     }
-    this.items = this.messages.slice(start);
+    this.items = this.messages.length ? this.messages.slice(start) : this.beforeHead;
     this.published = new Set(this.items.map(item => item.messageId));
   }
 
@@ -411,6 +463,10 @@ export class ConversationDirectory implements TurnDirectory {
     const rows = prependPage(this.messages, page) ?? (this.activeSuffix ? joinWindows(this.messages, page) : null);
     if (!rows) return false;
     this.replace(rows);
+    if (rows.length && this.beforeHead.length) {
+      this.extendFromDom(this.beforeHead);
+      this.beforeHead = [];
+    }
     return true;
   }
 

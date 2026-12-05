@@ -1,4 +1,4 @@
-import type { ChatGPTAdapter, ConversationId, IndexSummary, MessageRepository, Result } from '../../shared';
+import type { ChatGPTAdapter, ConversationId, ConversationSnapshot, IndexSummary, MessageRepository, Result } from '../../shared';
 
 /** Drain public windows in order, reporting only counts acknowledged by the repository. */
 export async function captureToRepository(
@@ -7,12 +7,13 @@ export async function captureToRepository(
   conversationId: ConversationId,
   signal: AbortSignal,
   onCommit: (index: IndexSummary) => void,
+  onObserved?: (snapshot: ConversationSnapshot) => void,
 ): Promise<Result<void>> {
   let rebind: boolean;
   do {
     rebind = false;
     let observedWindow = false;
-    for await (const batch of adapter.observe(conversationId, signal)) {
+    for await (const batch of adapter.observe(conversationId, signal, onObserved)) {
       if (!batch.ok) {
         if (batch.error.code !== 'ORDER_CONFLICT' || !observedWindow) return batch;
         // A distant jump can leave this observer's entire window. Offer the new

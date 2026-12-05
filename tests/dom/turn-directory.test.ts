@@ -277,6 +277,45 @@ it('does not append the cached tail of an alternative answer to the selected bra
     .toEqual(['user2', 'user3', 'assistant33']);
 });
 
+it('publishes a newly rendered question when the account and rendered answer IDs differ', async () => {
+  const old = [item(1), item(1, 'assistant'), item(11, 'assistant')];
+  const mounted = [item(1), item(111, 'assistant')];
+  const d = new ConversationDirectory('c', 3, new AbortController().signal, async () => ok(old, null));
+  d.start(); await settle(d);
+  d.observeSnapshot(view(mounted, 1));
+  d.observeSnapshot(view([...mounted, item(2)], 2));
+  const visible = d.messagesWith(old);
+  expect(visible.filter(m => m.role === 'user').map(m => m.messageId)).toEqual(['user1','user2']);
+  expect(d.has('user2')).toBe(true);
+  d.observeSnapshot(view([...mounted, item(2), item(2, 'assistant'), item(3)], 3));
+  expect(d.has('user3')).toBe(true);
+});
+
+it('shows a live sent question before the first account page and keeps it through a late response', async () => {
+  let finish!: (page: Result<DirectoryPage>) => void;
+  const d = new ConversationDirectory('c', 3, new AbortController().signal, () => new Promise(r => { finish = r; }));
+  d.start();
+  const anchor = [item(1), item(1,'assistant')];
+  d.observeSnapshot(view(anchor, 1));
+  d.observeSnapshot(view([...anchor, item(2)], 2));
+  expect(d.messagesWith([]).map(m => m.messageId)).toEqual(['user1','assistant1','user2']);
+  expect(d.has('user2')).toBe(true);
+  finish(ok(anchor, null)); await settle(d);
+  expect(d.messagesWith([]).map(m => m.messageId)).toEqual(['user1','assistant1','user2']);
+  expect(d.has('user2')).toBe(true);
+});
+
+it('keeps a follow-up already present at cold mount when a lagging account response uses another answer ID', async () => {
+  const d = new ConversationDirectory('c', 3, new AbortController().signal,
+    async () => ok([item(1), item(10,'assistant')], null));
+  const mounted = [item(1), item(1,'assistant'), item(2)];
+  const oldIndex = [item(1), item(10,'assistant'), item(20)];
+  d.observeSnapshot(view(mounted, 1)); d.start(); await settle(d);
+  expect(d.messagesWith(oldIndex).map(m => m.messageId)).toEqual(mounted.map(m => m.messageId));
+  expect(d.has('user2')).toBe(true);
+  expect(d.has('user20')).toBe(false);
+});
+
 it('keeps the leading partial answer with its own earlier question when a page splits a turn', async () => {
   const read = vi.fn<() => Promise<Result<DirectoryPage>>>()
     .mockResolvedValueOnce(ok([item(1, 'assistant'), item(2), item(2, 'assistant')], 'c2'))
