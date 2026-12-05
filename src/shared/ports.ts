@@ -31,7 +31,9 @@ export interface ReadingNavigation {
 
 export interface ChatGPTAdapter extends ReadingNavigation {
   currentConversation(signal?: AbortSignal): Promise<Result<ConversationMetadata | null>>;
-  observe(conversationId: ConversationId, signal: AbortSignal): AsyncIterable<Result<ConversationSnapshot>>;
+  /** onObserved delivers this observation's live DOM window before the consumer waits for persistence. */
+  observe(conversationId: ConversationId, signal: AbortSignal,
+    onObserved?: (snapshot: ConversationSnapshot) => void): AsyncIterable<Result<ConversationSnapshot>>;
   readOlder(conversationId: ConversationId, signal: AbortSignal): Promise<Result<HistoryStep>>;
   reveal(target: MessageRef, signal?: AbortSignal): Promise<Result<void>>;
 }
