@@ -94,25 +94,33 @@ test('uses one native message link and makes no return trips during long-answer 
     .toEqual({ query: '?keep=1', hash: '#kept', entries });
 });
 
-for (const onScreen of [true, false]) test('locates a mounted new prompt before native indexing, initially on screen: ' + onScreen, async ({ page }) => {
+for (const initial of ['visible', 'offscreen', 'under header']) test('locates a mounted new prompt before native indexing: ' + initial, async ({ page }) => {
   await openTimeline(page, true);
   const live = page.getByRole('option', { name: '提问 25，刚刚发送', exact: true });
-  await page.locator('#feed').evaluate((feed, onScreen) => {
+  await page.locator('#feed').evaluate((feed, initial) => {
     const footer = feed.querySelector('footer')!;
     const prompt = document.createElement('p');
     prompt.dataset.messageId = 'just-sent';
     prompt.dataset.messageAuthorRole = 'user';
     prompt.textContent = '刚刚发送';
     footer.before(prompt);
-    if (onScreen) prompt.scrollIntoView({ block: 'center' });
+    const header = document.createElement('header');
+    header.style.cssText = 'position:fixed;inset:0 auto auto 0;width:640px;height:52px;background:white;z-index:2';
+    document.body.append(header);
+    if (initial === 'visible') prompt.scrollIntoView({ block: 'center' });
+    if (initial === 'under header') prompt.scrollIntoView({ block: 'start' });
     // This host has no entry for the freshly committed message in its native route table.
-  }, onScreen);
+  }, initial);
   await expect(live).toHaveAttribute('href', /messageId=just-sent/);
   const prompt = page.locator('[data-message-id="just-sent"]');
-  if (onScreen) await expect(prompt).toBeInViewport({ ratio: 1 });
+  if (initial !== 'offscreen') await expect(prompt).toBeInViewport({ ratio: 1 });
   else await expect(prompt).not.toBeInViewport();
   await live.click();
   await expect(prompt).toBeInViewport({ ratio: 1, timeout: 1200 });
+  await expect.poll(() => prompt.evaluate(el => {
+    const rect = el.getBoundingClientRect();
+    return el.contains(document.elementFromPoint(rect.left + rect.width / 2, rect.top + 4));
+  }), { timeout: 1200 }).toBe(true);
   await expect(page.locator('.tm-rail-status')).toBeEmpty({ timeout: 1200 });
   expect(new URL(page.url()).searchParams.has('messageId')).toBe(false);
 });

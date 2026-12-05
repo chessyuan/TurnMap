@@ -2,7 +2,7 @@ import type { MessageRef, Result } from '../../../shared';
 import { holdLanding, listenForScrollIntent, type Landing } from './anchor';
 import { followNativeLink, nativeMessageLink } from './native-navigation';
 import { boundPage, conversationRoot, problem } from './page';
-import { ScrollAttempts, scrollContainer, visibleBounds, waitForLayout } from './scroll';
+import { alignMessage, ScrollAttempts, scrollContainer, visibleBounds, waitForLayout } from './scroll';
 import { IndexedScroll } from './seek';
 import { findTurnShell, TurnReader, type NodeOwners } from './turns';
 
@@ -12,17 +12,6 @@ const activeJumps = new WeakMap<Document, () => void>();
 const center = { block: 'center', inline: 'nearest', behavior: 'instant' } as const;
 
 export function cancelJump(doc: Document) { activeJumps.get(doc)?.(); }
-
-function alignMessage(doc: Document, element: Element, scroller: Element) {
-  const bounds = scroller === doc.scrollingElement || scroller === doc.documentElement ? null : visibleBounds(doc, scroller);
-  const top = bounds?.top ?? 0;
-  const height = (bounds?.bottom ?? doc.defaultView!.innerHeight) - top;
-  if (element.getBoundingClientRect().height <= height) { element.scrollIntoView(center); return; }
-  // Put the first line of an oversized turn in reading space below the sticky chat header.
-  element.scrollIntoView({ ...center, block: 'start' });
-  const offset = element.getBoundingClientRect().top - top - Math.min(96, height / 4);
-  if (offset < -1) scroller.scrollTo({ top: scroller.scrollTop + offset, behavior: 'instant' });
-}
 
 export async function revealMessage(doc: Document, target: MessageRef, owners: NodeOwners, signal?: AbortSignal,
   readOrder?: ReadMessageOrder, newlyAppended = false): Promise<Result<void>> {

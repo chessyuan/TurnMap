@@ -1,7 +1,7 @@
 import type { MessageRef, Result } from '../../../shared';
 import { listenForScrollIntent } from './anchor';
 import { activePage, boundPage, problem } from './page';
-import { scrollContainer, visibleBounds, waitForLayout } from './scroll';
+import { alignMessage, scrollContainer, visibleBounds, waitForLayout } from './scroll';
 import type { TurnReader } from './turns';
 
 const recognized = new WeakMap<Document, { id: string; root: Element }>();
@@ -77,11 +77,14 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
       };
       const startsOnScreen = (element: Element) => {
         const bounds = visibleBounds(doc, element);
-        return bounds && element.getBoundingClientRect().top >= bounds.top - 2 && readingStartVisible(doc, element);
+        if (!bounds || element.getBoundingClientRect().top < bounds.top - 2 || !readingStartVisible(doc, element)) return false;
+        const hit = doc.elementFromPoint((bounds.left + bounds.right) / 2, bounds.top + Math.min(8, (bounds.bottom - bounds.top) / 2));
+        return !!hit && (element.contains(hit) || hit.contains(element));
       };
       const before = find();
-      if (before && (startsOnScreen(before) || newlyAppended)) {
-        if (!startsOnScreen(before)) before.scrollIntoView({ block: 'start', inline: 'nearest', behavior: 'instant' });
+      const visible = before && startsOnScreen(before);
+      if (before && (visible || newlyAppended)) {
+        if (!visible) alignMessage(doc, before, scrollContainer(doc, before));
         await waitForLayout(view, 24, active);
         const current = boundPage(doc, target.conversationId, active);
         if (!current.ok) return current;
