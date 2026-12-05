@@ -1,6 +1,14 @@
 import type { MessageRepository, Result, SearchService } from '../shared';
 import { watchIndex } from './index-feed';
-import { CANCEL_REQUEST, DATA_REQUEST, failure, type DatabaseReady, type Operations } from './protocol';
+import { CANCEL_REQUEST, DATA_REQUEST, OPEN_DATABASE, failure, type DatabaseReady, type Operations } from './protocol';
+import { retryWorker } from './worker-connection';
+
+export function openWorkerDatabase(signal?: AbortSignal): Promise<Result<DatabaseReady>> {
+  return retryWorker<DatabaseReady>(async () => {
+    const ready: Result<DatabaseReady> | undefined = await chrome.runtime.sendMessage(OPEN_DATABASE);
+    return ready ?? failure('UNAVAILABLE', 'The extension worker did not open the database.');
+  }, signal);
+}
 
 async function call<K extends keyof Operations>(
   method: K, input: Operations[K][0], signal?: AbortSignal,
@@ -24,7 +32,7 @@ async function call<K extends keyof Operations>(
 export function createDataClient(ready: DatabaseReady): MessageRepository & SearchService {
   return {
     watchIndex,
-    applySnapshot: (snapshot, signal) => call('applySnapshot', snapshot, signal),
+    applySnapshot: (snapshot, signal) => retryWorker(() => call('applySnapshot', snapshot, signal), signal),
     getIndex: (id, signal) => call('getIndex', id, signal),
     getMessage: (ref, signal) => call('getMessage', ref, signal),
     readMessages: (request, signal) => call('readMessages', request, signal),

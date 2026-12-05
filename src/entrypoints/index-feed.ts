@@ -1,5 +1,6 @@
 import type { ConversationIndex, Result, TurnMapSettings } from '../shared';
 import { INDEX_PORT, SETTINGS_PORT, failure } from './protocol';
+import { transientWorkerError, waitForReconnect } from './worker-connection';
 
 type Update = Result<ConversationIndex | null>;
 
@@ -43,17 +44,18 @@ async function* subscribe<T>(name: string, key: string | null, signal: AbortSign
     const started = Date.now();
     try {
       for await (const update of connection<T>(name, key, signal)) {
+        if (!update.ok && transientWorkerError(update.error.code)) break;
         yield update;
         if (!update.ok) return;
       }
-    } catch { /* Reconnect once to revive a suspended worker. */ }
+    } catch { /* The worker can restart while a port is being opened. */ }
     if (signal.aborted) break;
     if (Date.now() - started >= 5_000) failures = 0;
-    if (++failures > 1) {
+    if (!chrome.runtime?.id) {
       yield failure('UNAVAILABLE', 'The extension subscription disconnected.');
       return;
     }
-    await new Promise<void>(resolve => setTimeout(resolve, 150));
+    await waitForReconnect(failures++, signal);
   }
   yield failure('ABORTED', 'Subscription cancelled.');
 }

@@ -3,15 +3,15 @@ import { readDirectoryPage } from '../content/adapters/chatgpt/account-history';
 import { ConversationDirectory } from '../content/adapters/chatgpt/turn-directory';
 import { mountPanel } from '../content/ui/panel';
 import { mountRail } from '../content/ui/rail';
-import { DEFAULT_SETTINGS, type PanelController, type Result, type TurnMapSettings } from '../shared';
+import { DEFAULT_SETTINGS, type PanelController, type TurnMapSettings } from '../shared';
 import { ensureHost } from '../ui/host';
-import { createDataClient } from './data-client';
+import { createDataClient, openWorkerDatabase } from './data-client';
 import { createNavigation } from './navigation';
 import { branchCapture, branchPages } from './branch-capture';
 import { watchSettings } from './index-feed';
 import { requestOptions } from './options-link';
 import { registerHistoryPort } from './history-port';
-import { OPEN_DATABASE, READ_CONTEXT, type DatabaseReady } from './protocol';
+import { READ_CONTEXT } from './protocol';
 
 function railPreferences(s: TurnMapSettings) {
   return { side: s.side, hidden: !s.railVisible, theme: s.theme, messageRole: s.messageRole,
@@ -29,7 +29,7 @@ function shortcut(event: KeyboardEvent) {
 }
 
 async function start() {
-  const ready: Result<DatabaseReady> = await chrome.runtime.sendMessage(OPEN_DATABASE);
+  const ready = await openWorkerDatabase();
   if (!ready.ok) { console.warn('TurnMap database unavailable', ready.error.code); return; }
   const data = createDataClient(ready.value);
   let directory: ConversationDirectory | undefined;
@@ -66,9 +66,10 @@ async function start() {
       const batch = () => settings.directoryBatchSize ?? DEFAULT_SETTINGS.directoryBatchSize;
       const pages = branchPages(id, batch);
       const turns = directory = new ConversationDirectory(id, batch(), signal, pages.read);
-      const applySnapshot = branchCapture({ repository: data, adapter, observe: s => turns.observeSnapshot(s),
+      const observe = turns.observeSnapshot.bind(turns);
+      const applySnapshot = branchCapture({ repository: data, adapter, observe,
         head: pages.head, read: readDirectoryPage });
-      const navigation = createNavigation(id, adapter, data, messageId => turns.has(messageId), { applySnapshot });
+      const navigation = createNavigation(id, adapter, data, messageId => turns.has(messageId), { applySnapshot }, observe);
       const services = { repository: data, search: data, navigation, directory: turns, openOptions: requestOptions };
       currentRail = mountRail(host, id, services, signal, railPreferences(settings));
       currentPanel = mountPanel(host, id, services, signal) || undefined;
