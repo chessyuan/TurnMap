@@ -125,6 +125,58 @@ for (const initial of ['visible', 'offscreen', 'under header']) test('locates a 
   expect(new URL(page.url()).searchParams.has('messageId')).toBe(false);
 });
 
+const submittedCases = [[0, 'button'], [0, 'Enter'], [2, 'button'], [1, 'history']] as const;
+for (const [existing, action] of submittedCases) test('checks the offscreen prompt before native registration, existing turns ' + existing + ', ' + action, async ({ page }) => {
+  const id = conversationId();
+  const row = (key: string) => '<p data-message-author-role="user" data-message-id="' + key + '">' + key + '</p>';
+  const seed = Array.from({ length: existing }, (_, i) => row('old-' + (i + 1))).join('');
+  await page.route('https://chatgpt.com/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<!doctype html><style>#feed{height:280px;width:600px;overflow:auto;overflow-anchor:none}footer{height:1400px}</style>' +
+    '<main><div id="feed" data-app-action-timeline-scroll role="region"><div data-thread-find-target="conversation" ' +
+    'data-chatgpt-conversation-selection-target="' + id + '">' + seed + '<footer></footer></div></div></main>' +
+    '<form><textarea id="prompt-textarea"></textarea><button data-testid="send-button">发送</button></form>' }));
+  // A first send can change the new-chat URL before the extension sees its first mounted message.
+  await page.goto(existing ? url(id) : 'https://chatgpt.com/');
+  await page.locator('form').evaluate((form, id) => {
+    form.querySelector('textarea')!.addEventListener('keydown', event => {
+      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+        event.preventDefault();
+        (form as HTMLFormElement).requestSubmit();
+      }
+    });
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      if (location.pathname === '/') history.pushState({}, '', '/c/' + id);
+      const input = form.querySelector('textarea')!;
+      const prompt = document.createElement('p');
+      prompt.dataset.messageAuthorRole = 'user';
+      prompt.dataset.messageId = prompt.textContent = input.value;
+      document.querySelector('footer')!.before(prompt);
+      input.value = '';
+    });
+  }, id);
+  const prompts = action === 'history' ? [] : existing ? ['just-sent-1', 'just-sent-2'] : ['just-sent-1'];
+  for (const label of prompts) {
+    await page.locator('#prompt-textarea').fill(label);
+    if (action === 'Enter') await page.locator('#prompt-textarea').press('Enter');
+    else await page.getByRole('button', { name: '发送' }).click();
+    await expect(page.getByRole('option', { name: new RegExp(label + '$') })).toBeVisible();
+  }
+  const key = action === 'history' ? 'old-1' : 'just-sent-1';
+  const first = page.locator('[data-message-id="' + key + '"]');
+  await page.locator('#feed').evaluate(feed => { feed.scrollTop = feed.scrollHeight; });
+  await expect(first).not.toBeInViewport();
+  await page.getByRole('option', { name: new RegExp(key + '$') }).click();
+  if (action === 'history') {
+    await expect(page).toHaveURL(/messageId=old-1/);
+    await expect(first).not.toBeInViewport();
+    return;
+  }
+  await expect(first).toBeInViewport({ ratio: 1, timeout: 1200 });
+  await expect(page.locator('.tm-rail-status')).toBeEmpty({ timeout: 1200 });
+  expect(new URL(page.url()).searchParams.has('messageId')).toBe(false);
+});
+
 test('stops correcting a legacy viewport when the host repeatedly restores a different passage', async ({ page }) => {
   const last = await openTimeline(page, false);
   const stats = await watchScroll(page);
