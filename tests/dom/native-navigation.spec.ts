@@ -125,20 +125,25 @@ for (const initial of ['visible', 'offscreen', 'under header']) test('locates a 
   expect(new URL(page.url()).searchParams.has('messageId')).toBe(false);
 });
 
-const submittedCases = [[0, 'button'], [0, 'Enter'], [2, 'button'], [1, 'history']] as const;
+const submittedCases = [[0, 'button'], [0, 'Enter'], [2, 'button'], [1, 'history'],
+  [0, 'site button'], [0, 'site Enter'], [2, 'site button']] as const;
 for (const [existing, action] of submittedCases) test('checks the offscreen prompt before native registration, existing turns ' + existing + ', ' + action, async ({ page }) => {
   const id = conversationId();
   const row = (key: string) => '<p data-message-author-role="user" data-message-id="' + key + '">' + key + '</p>';
   const seed = Array.from({ length: existing }, (_, i) => row('old-' + (i + 1))).join('');
+  const composer = action.startsWith('site') ?
+    '<form data-thread-find-composer="true"><div class="ProseMirror" contenteditable="true" role="textbox" aria-multiline="true"></div><button type="submit">发送</button></form>' :
+    '<form><textarea id="prompt-textarea"></textarea><button data-testid="send-button">发送</button></form>';
   await page.route('https://chatgpt.com/**', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
     '<!doctype html><style>#feed{height:280px;width:600px;overflow:auto;overflow-anchor:none}footer{height:1400px}</style>' +
     '<main><div id="feed" data-app-action-timeline-scroll role="region"><div data-thread-find-target="conversation" ' +
     'data-chatgpt-conversation-selection-target="' + id + '">' + seed + '<footer></footer></div></div></main>' +
-    '<form><textarea id="prompt-textarea"></textarea><button data-testid="send-button">发送</button></form>' }));
+    composer }));
   // A first send can change the new-chat URL before the extension sees its first mounted message.
   await page.goto(existing ? url(id) : 'https://chatgpt.com/');
   await page.locator('form').evaluate((form, id) => {
-    form.querySelector('textarea')!.addEventListener('keydown', event => {
+    const input = form.querySelector<HTMLElement>('textarea,[contenteditable]')!;
+    input.addEventListener('keydown', event => {
       if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
         event.preventDefault();
         (form as HTMLFormElement).requestSubmit();
@@ -147,18 +152,18 @@ for (const [existing, action] of submittedCases) test('checks the offscreen prom
     form.addEventListener('submit', event => {
       event.preventDefault();
       if (location.pathname === '/') history.pushState({}, '', '/c/' + id);
-      const input = form.querySelector('textarea')!;
       const prompt = document.createElement('p');
       prompt.dataset.messageAuthorRole = 'user';
-      prompt.dataset.messageId = prompt.textContent = input.value;
+      prompt.dataset.messageId = prompt.textContent = input instanceof HTMLTextAreaElement ? input.value : input.textContent!;
       document.querySelector('footer')!.before(prompt);
-      input.value = '';
+      if (input instanceof HTMLTextAreaElement) input.value = '';
+      else input.textContent = '';
     });
   }, id);
   const prompts = action === 'history' ? [] : existing ? ['just-sent-1', 'just-sent-2'] : ['just-sent-1'];
   for (const label of prompts) {
-    await page.locator('#prompt-textarea').fill(label);
-    if (action === 'Enter') await page.locator('#prompt-textarea').press('Enter');
+    await page.getByRole('textbox').fill(label);
+    if (action.endsWith('Enter')) await page.getByRole('textbox').press('Enter');
     else await page.getByRole('button', { name: '发送' }).click();
     await expect(page.getByRole('option', { name: new RegExp(label + '$') })).toBeVisible();
   }

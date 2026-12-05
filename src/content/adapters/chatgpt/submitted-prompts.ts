@@ -1,6 +1,10 @@
 import type { ConversationSnapshot, MessageRef } from '../../../shared';
 import { activePage, currentPage } from './page';
 
+const composer = 'form[data-thread-find-composer="true"]';
+const sendButton = 'button[data-testid="send-button"],' + composer + ' button[type="submit"]:not([data-composer-voice-start])';
+const promptEditor = '#prompt-textarea,' + composer + ' [contenteditable="true"][role="textbox"],' + composer + ' textarea';
+
 /** Only mounted message IDs are retained. The composer is never read. */
 export class SubmittedPrompts {
   private previous?: { conversationId: string; ids: readonly string[]; lastUser: string | null };
@@ -20,12 +24,12 @@ export class SubmittedPrompts {
     };
     doc.addEventListener('click', event => {
       const el = event.target as Element | null;
-      const send = el?.closest?.('button[data-testid="send-button"]');
-      if (event.isTrusted && send && !send.matches(':disabled,[aria-disabled="true"]') && activePage(send)) mark();
+      const send = el?.closest?.(sendButton);
+      if (event.isTrusted && send && !send.matches(':disabled,[aria-disabled="true"],[aria-busy="true"]') && activePage(send)) mark();
       else if (el?.closest?.('a[href]')) delete this.pending;
     }, true);
     doc.addEventListener('keydown', event => {
-      const input = (event.target as Element | null)?.closest?.('#prompt-textarea');
+      const input = (event.target as Element | null)?.closest?.(promptEditor);
       if (event.isTrusted && input && activePage(input) && event.key === 'Enter' && !event.shiftKey &&
         !event.altKey && !event.repeat && !event.isComposing && event.keyCode !== 229) mark();
     }, true);
