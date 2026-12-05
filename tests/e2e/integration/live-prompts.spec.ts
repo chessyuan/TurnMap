@@ -156,6 +156,33 @@ test('keeps the edited branch active while older queued writes finish', async ({
   await expect(retired).toHaveCount(0);
 });
 
+test('restores only the selected branch after reloading during an edit and a follow-up write', async ({ page, context }) => {
+  const [first, old] = rounds('原分支', 2);
+  const [edited, followup] = rounds('现分支', 2);
+  const chat = await branchPage(page, [first!, old!]);
+  await page.getByRole('button', { name: '打开对话导航' }).click();
+  await page.getByRole('tab', { name: '目录', exact: true }).click();
+  await expect(page.getByRole('button', { name: '定位到 ' + old!.question, exact: true })).toBeVisible();
+  const worker = context.serviceWorkers().find(w => w.url().endsWith('/background.js'))!;
+  const hold = await holdIndexWrites(worker);
+  try {
+    await chat.edit(old!.key, [first!, edited!]);
+    chat.server([first!, edited!]);
+    await chat.send([first!, edited!, { ...followup!, answer: '' }]);
+    await expect(chat.rail.getByRole('option').last()).toHaveAccessibleName('提问 3，' + followup!.question);
+    await page.reload();
+  } finally {
+    await hold.evaluate(release => release());
+    await hold.dispose();
+  }
+  await expect(chat.rail.getByRole('option').last()).toHaveAccessibleName('提问 3，' + followup!.question);
+  await expect(chat.rail.getByRole('option', { name: new RegExp(old!.question) })).toHaveCount(0);
+  await page.getByRole('button', { name: '打开对话导航' }).click();
+  await page.getByRole('tab', { name: '目录', exact: true }).click();
+  await expect(page.getByRole('button', { name: '定位到 ' + followup!.question, exact: true })).toBeVisible();
+  await expect(page.getByRole('button', { name: '定位到 ' + old!.question, exact: true })).toHaveCount(0);
+});
+
 test('attaches to a slow first conversation after a SPA route change without a refresh', async ({ page }) => {
   const id = conversationId();
   await page.route('https://chatgpt.com/', r => r.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Loading</title><body></body>' }));
