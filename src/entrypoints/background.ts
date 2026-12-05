@@ -63,6 +63,22 @@ async function handle(call: DataCall | undefined, signal: AbortSignal): Promise<
     };
     return { ok: true, value: ready };
   }
+  if (call.method === 'finishCapture') {
+    const windows = call.input;
+    const id = windows?.[0]?.metadata?.conversationId;
+    if (!Array.isArray(windows) || !id || windows.some((window, i) =>
+      window?.metadata?.conversationId !== id || window.branchCheck ||
+      (i > 0 && window.observedAt <= windows[i - 1]!.observedAt))) {
+      return failure('INVALID_INPUT', 'Invalid capture handoff.');
+    }
+    // Apply in capture order, using the same transaction and timestamp guards as ordinary live writes.
+    for (const window of windows) {
+      const written = await data.applySnapshot(window, signal);
+      if (!written.ok && (written.error.code !== 'ORDER_CONFLICT' || window.branchSwitch)) return written;
+    }
+    await result.value.resumeIndex(id, signal);
+    return { ok: true, value: null };
+  }
   if (call.method === 'applySnapshot') {
     const written = await data.applySnapshot(call.input, signal);
     if (!written.ok) return written;

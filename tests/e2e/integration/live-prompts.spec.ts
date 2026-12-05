@@ -109,6 +109,27 @@ test('observes the current conversation when a previous route keeps an inactive 
   await expect(chat.rail.getByRole('option', { name: /另一会话提问/ })).toHaveCount(0);
 });
 
+test('keeps a just-posted prompt when the page reloads before its database write finishes', async ({ page, context }) => {
+  const [first, second] = rounds('刷新前', 2);
+  const chat = await branchPage(page, [first!]);
+  await expect(chat.rail.getByRole('option')).toHaveCount(1);
+  const worker = context.serviceWorkers().find(w => w.url().endsWith('/background.js'))!;
+  const hold = await holdIndexWrites(worker);
+  try {
+    await chat.stream(first!.key + '-a', '更新');
+    await awaitPaint(page);
+    await chat.send([first!, { ...second!, answer: '' }]);
+    await expect(chat.rail.getByRole('option').last()).toHaveAccessibleName('提问 2，' + second!.question);
+    await page.reload();
+  } finally {
+    await hold.evaluate(release => release());
+    await hold.dispose();
+  }
+  // This fresh document has no mounted turns and its server still has only the original question.
+  await expect(page.locator('[data-user-message-bubble]')).toHaveCount(0);
+  await expect(chat.rail.getByRole('option').last()).toHaveAccessibleName('提问 2，' + second!.question);
+});
+
 test('keeps the edited branch active while older queued writes finish', async ({ page, context }) => {
   const [first, old] = rounds('旧轮次', 2);
   const [edit, followup] = rounds('编辑后', 2);

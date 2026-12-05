@@ -1,4 +1,4 @@
-import type { MessageRepository, Result, SearchService } from '../shared';
+import type { ConversationSnapshot, MessageRepository, Result, SearchService } from '../shared';
 import { watchIndex } from './index-feed';
 import { CANCEL_REQUEST, DATA_REQUEST, OPEN_DATABASE, failure, type DatabaseReady, type Operations } from './protocol';
 import { retryWorker } from './worker-connection';
@@ -27,6 +27,11 @@ async function call<K extends keyof Operations>(
   } catch { /* Mutations whose acknowledgement was lost must not be replayed blindly. */ }
   finally { signal?.removeEventListener('abort', cancel); }
   return failure('UNAVAILABLE', 'The worker did not confirm the request.');
+}
+
+/** Dispatch before pagehide returns. The worker owns completion after the document is gone. */
+export function finishPageCapture(windows: readonly ConversationSnapshot[]) {
+  void call('finishCapture', windows);
 }
 
 export function createDataClient(ready: DatabaseReady): MessageRepository & SearchService {

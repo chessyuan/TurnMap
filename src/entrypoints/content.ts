@@ -5,7 +5,8 @@ import { mountPanel } from '../content/ui/panel';
 import { mountRail } from '../content/ui/rail';
 import { DEFAULT_SETTINGS, type PanelController, type TurnMapSettings } from '../shared';
 import { ensureHost } from '../ui/host';
-import { createDataClient, openWorkerDatabase } from './data-client';
+import { createDataClient, finishPageCapture, openWorkerDatabase } from './data-client';
+import { pageCapture } from './page-capture';
 import { createNavigation } from './navigation';
 import { branchCapture, branchPages } from './branch-capture';
 import { watchSettings } from './index-feed';
@@ -49,11 +50,13 @@ async function start() {
   let currentId: string | undefined;
   let lastPath: string | undefined;
   let session: AbortController | undefined;
+  let finishCapture: (() => void) | undefined;
   let timer: number | undefined;
 
   function refresh() {
     if (lastPath === location.pathname) return;
     lastPath = location.pathname;
+    finishCapture = undefined;
     session?.abort();
     directory = undefined;
     currentPanel = currentRail = currentId = undefined;
@@ -69,7 +72,9 @@ async function start() {
       const observe = turns.observeSnapshot.bind(turns);
       const applySnapshot = branchCapture({ repository: data, adapter, observe,
         head: pages.head, read: readDirectoryPage });
-      const navigation = createNavigation(id, adapter, data, messageId => turns.has(messageId), { applySnapshot }, observe);
+      const capture = pageCapture(applySnapshot, observe, finishPageCapture);
+      finishCapture = capture.finish;
+      const navigation = createNavigation(id, adapter, data, messageId => turns.has(messageId), capture, capture.observe);
       const services = { repository: data, search: data, navigation, directory: turns, openOptions: requestOptions };
       currentRail = mountRail(host, id, services, signal, railPreferences(settings));
       currentPanel = mountPanel(host, id, services, signal) || undefined;
@@ -120,6 +125,8 @@ async function start() {
     if (!pageNavigation && timer === undefined) timer = window.setInterval(refresh, 500);
   };
   window.addEventListener('pagehide', () => {
+    finishCapture?.();
+    finishCapture = undefined;
     session?.abort();
     settingsLife?.abort();
     settingsLife = undefined;

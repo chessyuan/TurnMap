@@ -27,6 +27,7 @@ export interface DatabaseReady {
 /** JSON payload and success value for each internal Worker operation. */
 export interface Operations {
   applySnapshot: [ConversationSnapshot, IndexSummary];
+  finishCapture: [readonly ConversationSnapshot[], null];
   getIndex: [string, ConversationIndex | null];
   getMessage: [MessageRef, ConversationMessage | null];
   readMessages: [MessagePageRequest, MessagePage];
