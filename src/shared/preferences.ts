@@ -3,7 +3,7 @@ import type { Result } from './result';
 
 export const DEFAULT_SETTINGS: TurnMapSettings = Object.freeze({
   theme: 'auto', side: 'right', messageRole: 'all', railVisible: true, searchButtonVisible: true,
-  density: 'standard', previewEnabled: true, previewLength: 'standard', directoryBatchSize: 15,
+  density: 'standard', previewEnabled: true, previewLength: 'standard', directoryBatchSize: 15, silentDirectoryRefresh: true,
   openSearchShortcut: 'Alt+Shift+F', openSettingsShortcut: 'Alt+Shift+O',
 });
 
@@ -38,7 +38,7 @@ export function normalizeSettings(current: TurnMapSettings, patch: Partial<TurnM
     if (!(choices[key] as readonly string[]).includes(next[key])) return invalid('设置选项无效。');
   }
   if (typeof next.railVisible !== 'boolean' || typeof next.searchButtonVisible !== 'boolean' ||
-    typeof next.previewEnabled !== 'boolean') return invalid('开关值无效。');
+    typeof next.previewEnabled !== 'boolean' || typeof next.silentDirectoryRefresh !== 'boolean') return invalid('开关值无效。');
   const search = normalizeShortcut(next.openSearchShortcut);
   const settings = normalizeShortcut(next.openSettingsShortcut);
   if (search === null || settings === null) return invalid('快捷键需要 Ctrl、Alt 或 Meta 搭配字母或数字，可附加 Shift。');

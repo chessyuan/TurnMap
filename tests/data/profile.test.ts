@@ -18,7 +18,7 @@ it('reads the 0.2.0 settings record and keeps its preferences when updating the 
   const reader = (await setup(factory)).service;
   const life = new AbortController(), updates = reader.watchSettings(life.signal);
   try {
-    const initial = { ...legacy, searchButtonVisible: true, directoryBatchSize: 15 };
+    const initial = { ...legacy, searchButtonVisible: true, directoryBatchSize: 15, silentDirectoryRefresh: true };
     expect(value(await reader.getSettings())).toEqual(initial);
     expect((await updates.next()).value).toEqual({ ok: true, value: initial });
     const hidden = { ...initial, searchButtonVisible: false };
@@ -35,6 +35,17 @@ it('reads the 0.2.0 settings record and keeps its preferences when updating the 
     life.abort();
     await updates.return(undefined);
   }
+});
+
+it('persists an opt-out of silent refresh and rejects non-boolean changes', async () => {
+  const { service, factory } = await setup();
+  expect(value(await service.updateSettings({ silentDirectoryRefresh: false })).silentDirectoryRefresh).toBe(false);
+  service.close();
+  const reopened = (await setup(factory)).service;
+  expect(await reopened.updateSettings({ silentDirectoryRefresh: 1 as unknown as boolean }))
+    .toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } });
+  expect(value(await reopened.getSettings()).silentDirectoryRefresh).toBe(false);
+  reopened.close();
 });
 
 it('accepts integer directory sizes from 1 to 100 and preserves the last valid size', async () => {

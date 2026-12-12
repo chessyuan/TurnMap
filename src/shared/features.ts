@@ -13,6 +13,8 @@ export interface TurnMapSettings {
   readonly previewLength: 'short' | 'standard' | 'long';
   /** User turns requested per batch in the conversation rail, from 1 to 100. */
   readonly directoryBatchSize: number;
+  /** Recheck the visible conversation's recent turns without moving the reading position. */
+  readonly silentDirectoryRefresh: boolean;
   /** Empty disables the shortcut. Other values are normalized modifier chords. */
   readonly openSearchShortcut: string;
   readonly openSettingsShortcut: string;
