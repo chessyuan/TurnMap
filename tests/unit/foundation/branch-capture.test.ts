@@ -72,6 +72,37 @@ it('continues capturing a new edit while a previous cache repair waits for its a
   expect(applySnapshot.mock.calls.map(([s]) => s)).toEqual([first, second]);
 });
 
+it('does not mistake scrolling across the start of a paginated head for a new edit', async () => {
+  const live = snapshot('older', 'old', 'old-end');
+  const head = vi.fn(async () => page(['old', 'old-end'], 'more', 'old-end'));
+  const capture = branchCapture({ repository: { applySnapshot: async () => conflict, getIndex: async () => ok(index) },
+    adapter: { async *observe() { yield ok(live); } }, observe: () => {}, head, read: vi.fn() });
+  await capture(snapshot('old-end'));
+  await new Promise(resolve => setImmediate(resolve));
+  head.mockClear();
+  expect(await capture(live)).toEqual(conflict);
+  await new Promise(resolve => setImmediate(resolve));
+  expect(head).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), false);
+});
+
+it('recovers a detached branch after a transient failed check without another DOM mutation', async () => {
+  const live = { ...snapshot('new'), branchCheck: { previousMessageId: 'old' } };
+  const head = vi.fn().mockResolvedValueOnce({ ok: false, error: { code: 'UNAVAILABLE', message: 'offline' } })
+    .mockResolvedValue(page(['root', 'new'], null));
+  const observe = vi.fn();
+  const capture = branchCapture({ repository: { applySnapshot: async () => ok(index), getIndex: async () => ok(index) },
+    adapter: { async *observe() { yield ok(snapshot('new')); } }, observe, head, read: vi.fn() });
+  vi.useFakeTimers();
+  try {
+    expect(await capture(live)).toMatchObject({ ok: false, error: { code: 'ORDER_CONFLICT' } });
+    expect(observe.mock.lastCall?.[0].branchSwitch).toBeUndefined();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(observe.mock.lastCall?.[0].branchSwitch).toMatchObject({ previousMessageId: 'old',
+      nextMessageId: 'new', verifiedPath: ['root', 'new'] });
+    expect(head).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
 it('holds an unanchored native selection until the page excludes the old ID, including public cards without previews', async () => {
   const live = { ...snapshot('new'), branchCheck: { previousMessageId: 'old' } };
   const applySnapshot = vi.fn<MessageRepository['applySnapshot']>().mockResolvedValue(ok(index));

@@ -2,7 +2,13 @@ import { Visibility } from '../../extraction/visible';
 import { scrollContainer } from './scroll';
 import { messageBox } from './turns';
 
-interface Anchor { rank: number; offset: number }
+interface Anchor { rank: number; offset: number; stride: number }
+
+function measure(previous: Anchor | undefined, rank: number, offset: number): Anchor {
+  const stride = !previous ? 0 : rank === previous.rank ? previous.stride :
+    Math.max(0, (offset - previous.offset) / (rank - previous.rank));
+  return { rank, offset, stride };
+}
 
 function mountedNeighbors(root: Element, ranks: ReadonlyMap<string, number>, target: number, conversationId: string) {
   const markers: { rank: number; node: Element }[] = [];
@@ -66,29 +72,33 @@ export class IndexedScroll {
       // The target is beyond this row. Its near edge can be many screens from the row's midpoint.
       const edge = rank < this.target ? rect.bottom : rect.top;
       const offset = Math.max(0, Math.min(extent, current + edge - top - height / 2));
-      if (rank < this.target && (!this.before || rank >= this.before.rank)) this.before = { rank, offset };
-      if (rank > this.target && (!this.after || rank <= this.after.rank)) this.after = { rank, offset };
+      if (rank < this.target && (!this.before || rank >= this.before.rank)) this.before = measure(this.before, rank, offset);
+      if (rank > this.target && (!this.after || rank <= this.after.rank)) this.after = measure(this.after, rank, offset);
     }
-    if (!this.before && !this.after) return;
-    const lower = this.before ?? { rank: 0, offset: 0 };
-    const upper = this.after ?? { rank: this.ranks.size - 1, offset: extent };
+    const lower = this.before, upper = this.after;
     let offset: number;
-    // A paginated feed can currently end at a mounted row. Visit that edge to load the next page.
-    const atOlderEdge = !this.before && upper.offset <= height;
-    const atNewerEdge = !this.after && extent - lower.offset <= height;
-    if (atOlderEdge || atNewerEdge) {
-      offset = atOlderEdge ? 0 : extent;
-      const rank = atOlderEdge ? upper.rank : lower.rank;
-      // Some paginators remain at scrollTop zero after prepending. Re-enter the edge
-      // once per newly observed boundary, never repeatedly for a stalled page.
-      if (Math.abs(current - offset) < 1 && rank !== this.lastEdgeRank) {
-        const step = Math.min(32, extent);
-        offset = atOlderEdge ? step : extent - step;
-      }
-      this.lastEdgeRank = rank;
-    } else {
+    if (lower && upper) {
       const fraction = (this.target - lower.rank) / (upper.rank - lower.rank);
       offset = lower.offset + fraction * (upper.offset - lower.offset);
+    } else {
+      const anchor = lower ?? upper;
+      if (!anchor) return;
+      const edge = lower ? extent : 0;
+      if (Math.abs(anchor.offset - edge) <= height) {
+        // A paginator can stay at scrollTop zero after prepending. Re-enter its
+        // edge once per new boundary, never repeatedly for a stalled page.
+        offset = edge;
+        if (Math.abs(current - edge) < 1 && anchor.rank !== this.lastEdgeRank) {
+          offset += (lower ? -1 : 1) * Math.min(32, extent);
+        }
+        this.lastEdgeRank = anchor.rank;
+      } else {
+        // A partial directory's first and last IDs need not lie at the scroll limits.
+        // Expose a neighbor, then close half the measured distance on each new window.
+        const gap = Math.abs(anchor.rank - this.target) - 1;
+        const step = Math.max(height / 4, gap * anchor.stride / 2);
+        offset = Math.max(0, Math.min(extent, anchor.offset + (lower ? step : -step)));
+      }
     }
     if (Math.abs(offset - current) >= 1) return { scroller, top: origin + offset };
   }

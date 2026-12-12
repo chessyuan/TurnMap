@@ -25,6 +25,23 @@ it('defaults legacy settings to a visible search button and saves its toggle ind
   ctrl.abort();
 });
 
+it('allows silent refresh to be disabled without hiding the rail', async () => {
+  let stored = DEFAULT_SETTINGS;
+  const ctrl = new AbortController();
+  const notify = mountSettings(document.body, { async updateSettings(patch) {
+    const result = normalizeSettings(stored, patch);
+    if (result.ok) stored = result.value;
+    return result;
+  } }, ctrl.signal);
+  notify(stored);
+  const refresh = document.querySelector<HTMLInputElement>('[aria-label="静默更新导航条"]');
+  expect(refresh?.checked).toBe(true);
+  refresh!.click();
+  await vi.waitFor(() => expect(refresh!.disabled).toBe(false));
+  expect(stored).toMatchObject({ silentDirectoryRefresh: false, railVisible: true });
+  ctrl.abort();
+});
+
 it('writes a single preference, observes cross-window changes and validates shortcut pairs', async () => {
   let stored = DEFAULT_SETTINGS;
   const update = vi.fn<FeatureDataService['updateSettings']>(async patch => {

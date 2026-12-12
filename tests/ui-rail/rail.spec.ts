@@ -85,6 +85,27 @@ for (const count of [10, 100, 500, 1000]) {
   });
 }
 
+test('keeps recent ticks in view on approach and follows new prompts only while pinned to the end', async ({ page }) => {
+  await start(page, 100);
+  const rail = list(page);
+  await page.evaluate(() => window.railFixture.readAt(94));
+  await expect(option(page, 95)).toHaveAttribute('aria-current', 'location');
+  await expect(option(page, 100)).toBeInViewport({ ratio: 0.95 });
+  await page.evaluate(() => {
+    const f = window.railFixture;
+    f.publish([...f.messages, { ...f.messages[0]!, messageId: 'later' }]);
+  });
+  await expect(option(page, 101)).toBeInViewport({ ratio: 0.95 });
+  await rail.evaluate(el => { el.scrollTop = 180; });
+  await expect(option(page, 11)).toBeInViewport({ ratio: 0.95 });
+  await page.evaluate(() => {
+    const f = window.railFixture;
+    f.publish([...f.messages, { ...f.messages[0]!, messageId: 'later' }, { ...f.messages[1]!, messageId: 'latest' }]);
+  });
+  await expect(option(page, 11)).toHaveAttribute('aria-setsize', '102');
+  expect(await rail.evaluate(el => el.scrollTop)).toBe(180);
+});
+
 test('retains keyboard navigation and applies side and visibility from settings', async ({ page }) => {
   await start(page, 1000);
   const viewport = list(page);

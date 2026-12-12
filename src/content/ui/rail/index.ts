@@ -134,7 +134,10 @@ export function mountRail(
       cursor = id;
       hidePreview();
     }
-    list.ensureVisible(id);
+    // The reading line can be several short messages above the end of the chat.
+    // Keep the last ticks accessible without moving the actual reading marker.
+    const remaining = list.items.length - list.indexOf(id);
+    list.ensureVisible(id && remaining <= list.pageSize / 2 ? list.items.at(-1)!.messageId : id);
     return true;
   }
 
@@ -181,6 +184,11 @@ export function mountRail(
         tickForMessage.set(item.messageId, question);
       }
     }
+    const count = list.items.length;
+    const pinned = count > 0 && ticks.length > count && !browsingEarlier && !previewId && !focusedId &&
+      !list.element.matches(':focus-visible') && ticks[count - 1]?.messageId === list.items[count - 1]!.messageId &&
+      list.element.clientHeight > 0 && list.element.scrollHeight - list.element.clientHeight - list.element.scrollTop <= 1 &&
+      (!active || count - list.indexOf(active) <= list.pageSize / 2);
     list.setItems(ticks);
     if (previouslyRead && !stillRead) readingId = null;
     if (pending && list.indexOf(pending.messageId) < 0) stopLocate();
@@ -190,7 +198,10 @@ export function mountRail(
     if (previewId !== null && list.indexOf(previewId) < 0) hidePreview();
     if (list.indexOf(cursor) < 0) cursor = null;
     updateChrome();
-    if (!followReading() && !browsingEarlier && oldPosition !== list.indexOf(anchor)) list.ensureVisible(anchor);
+    if (!followReading() && !browsingEarlier) {
+      if (pinned) list.ensureVisible(ticks.at(-1)!.messageId);
+      else if (oldPosition !== list.indexOf(anchor)) list.ensureVisible(anchor);
+    }
     if (requestedEarlier && directory && !directory.loading) {
       requestedEarlier = false;
       if (!directory.error) {

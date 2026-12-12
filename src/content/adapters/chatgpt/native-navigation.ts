@@ -33,20 +33,23 @@ function notifyRouter(view: Window & typeof globalThis, url: URL) {
   view.dispatchEvent(new view.PopStateEvent('popstate', { state }));
 }
 
-function readingStartVisible(doc: Document, element: Element) {
+/** A clipped or covered first line is not a successful landing, even after the URL was consumed. */
+export function startsOnScreen(doc: Document, element: Element) {
   const visible = visibleBounds(doc, element);
   if (!visible) return false;
   const rect = element.getBoundingClientRect();
+  if (rect.top < visible.top - 2) return false;
   const scroller = scrollContainer(doc, element);
   const frame = scroller === doc.scrollingElement ? null : visibleBounds(doc, scroller);
   const top = frame?.top ?? 0;
   const height = (frame?.bottom ?? doc.defaultView!.innerHeight) - top;
-  return visible.bottom - visible.top >= Math.min(rect.height, height, 24) - 1 &&
-    (rect.height <= height || rect.top >= top - 2);
+  if (visible.bottom - visible.top < Math.min(rect.height, height, 24) - 1) return false;
+  const hit = doc.elementFromPoint((visible.left + visible.right) / 2, visible.top + Math.min(8, (visible.bottom - visible.top) / 2));
+  return !!hit && (element.contains(hit) || hit.contains(element));
 }
 
 export async function followNativeLink(doc: Document, target: MessageRef, href: string, reader: TurnReader,
-  signal: AbortSignal, newlyAppended = false): Promise<Result<void>> {
+  signal: AbortSignal, newlyAppended: boolean, deadline: number): Promise<Result<void>> {
   const view = doc.defaultView!;
   const url = new URL(href);
   const inputs = new AbortController();
@@ -75,38 +78,38 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
         const root = transcript(doc, target.conversationId);
         return root && reader.find(root, target.messageId);
       };
-      const startsOnScreen = (element: Element) => {
-        const bounds = visibleBounds(doc, element);
-        if (!bounds || element.getBoundingClientRect().top < bounds.top - 2 || !readingStartVisible(doc, element)) return false;
-        const hit = doc.elementFromPoint((bounds.left + bounds.right) / 2, bounds.top + Math.min(8, (bounds.bottom - bounds.top) / 2));
-        return !!hit && (element.contains(hit) || hit.contains(element));
-      };
       const before = find();
-      const visible = before && startsOnScreen(before);
+      const visible = before && startsOnScreen(doc, before);
       if (before && (visible || newlyAppended)) {
         if (!visible) alignMessage(doc, before, scrollContainer(doc, before));
         await waitForLayout(view, 24, active);
         const current = boundPage(doc, target.conversationId, active);
         if (!current.ok) return current;
-        if (before === find() && startsOnScreen(before)) return { ok: true, value: undefined };
+        if (before === find() && startsOnScreen(doc, before)) return { ok: true, value: undefined };
       }
     }
     if (doc.location.href !== url.href) {
       sent = true;
       notifyRouter(view, url);
     }
-    const until = Date.now() + 15_000;
-    while (Date.now() < until) {
+    let progress = Date.now();
+    doc.addEventListener('scroll', event => {
+      const root = transcript(doc, target.conversationId);
+      if (event.target === doc || root && event.target instanceof Element && event.target.contains(root)) progress = Date.now();
+    }, { capture: true, passive: true, signal: active });
+    while (Date.now() < deadline) {
       const page = boundPage(doc, target.conversationId, active);
       if (!page.ok) return page;
       const pending = new URL(doc.location.href).searchParams.get('messageId');
       if (pending !== null && pending !== target.messageId) return { ok: false, error: problem('ABORTED') };
-      // A mounted prompt can be a placeholder several screens away. Wait for the site's acknowledgement.
-      if (pending === null) {
-        sent = false;
+      // Let the site own the first scroll. A stalled route may leave the URL intact, or
+      // consume it before the virtual list has found the message. Leave time for one local seek.
+      const idle = Date.now() - progress;
+      if (pending === null || idle >= 2200) {
+        if (pending === null) sent = false;
         const root = transcript(doc, target.conversationId);
         const element = root && reader.find(root, target.messageId, target.headingId);
-        if (element && target.headingId && !headingAligned) {
+        if (pending === null && element && target.headingId && !headingAligned) {
           headingAligned = true;
           const scroller = scrollContainer(doc, element);
           const frame = scroller === doc.scrollingElement ? null : visibleBounds(doc, scroller);
@@ -115,10 +118,13 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
           scroller.scrollTo({ top: scroller.scrollTop + element.getBoundingClientRect().top - top - Math.min(96, height / 4),
             behavior: 'instant' });
         }
-        if (element && readingStartVisible(doc, element)) {
+        if (element && startsOnScreen(doc, element)) {
           if (seen === element) return { ok: true, value: undefined };
           seen = element;
-        } else seen = undefined;
+        } else {
+          seen = undefined;
+          if (idle >= (pending === null ? 1200 : element ? 2200 : 5000)) break;
+        }
       }
       await waitForLayout(view, 80, active);
     }

@@ -1,10 +1,12 @@
 import type { ConversationSnapshot, NavigationItem, Result, TurnDirectory } from '../../../shared';
 import { messagePreview } from '../../../shared/indexing/text';
+import { silentRefresh } from './directory-refresh';
 
 export interface DirectoryPage {
   items: readonly NavigationItem[];
   /** All verified public IDs on this page, also when the optional text preview is unavailable. */
   readonly publicMessageIds?: readonly string[];
+  readonly fullGraph?: boolean;
   before: string | null;
   tip: string | null;
   owner: string | null;
@@ -75,6 +77,7 @@ export class ConversationDirectory implements TurnDirectory {
   private delayedReads = 0;
   private checkedOnActivity = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
+  private refresh: ReturnType<typeof silentRefresh> | undefined;
 
   constructor(private readonly id: string, public batchSize: number, private readonly life: AbortSignal,
     private readonly read: ReadPage) {
@@ -83,6 +86,13 @@ export class ConversationDirectory implements TurnDirectory {
 
   get hasMore() { return this.next !== null || this.goal < this.turns.length; }
   has(id: string) { return this.published.has(id); }
+
+  /** A target can be indexed by itself, with all mounted neighbors known only to the directory. */
+  seekOrder(local: readonly NavigationItem[]): readonly NavigationItem[] {
+    if (!this.messages.length) return this.messagesWith(local);
+    if (this.activeSuffix || this.pendingCheck || !local.length) return this.messages;
+    return joinWindows(this.messages, local) ?? this.messages;
+  }
 
   /** Use confirmed branch order, while retaining edits and new messages observed by the page. */
   messagesWith(local: readonly NavigationItem[]): readonly NavigationItem[] {
@@ -205,6 +215,9 @@ export class ConversationDirectory implements TurnDirectory {
         this.notify();
       }
     }
+    const latest = rows.filter(row => row.role === 'user').at(-1)?.messageId;
+    if (latest && !this.published.has(latest) && !this.retired.has(latest) &&
+        !this.lastWindow.some(row => row.messageId === latest)) this.refresh?.soon();
     this.lastWindow = rows;
     if (activity && this.waitingForHead && !this.loading && !this.checkedOnActivity) {
       this.checkedOnActivity = true;
@@ -281,12 +294,59 @@ export class ConversationDirectory implements TurnDirectory {
 
   start() { if (!this.started) this.loadMore(); }
 
+  setSilentRefresh(doc: Document, enabled: boolean) {
+    if (this.life.aborted || enabled === !!this.refresh) return;
+    this.refresh?.stop();
+    this.refresh = enabled ? silentRefresh(doc, this.life, signal => this.checkRecent(signal)) : undefined;
+    if (this.started) this.refresh?.soon();
+  }
+
+  private async checkRecent(signal: AbortSignal) {
+    if (!this.started || this.loading || this.pendingCheck || this.verifyPage || this.restart) return;
+    // Even a one-turn batch needs an earlier question to prove the join.
+    const size = this.messages.length ? Math.max(3, Math.min(15, this.batchSize)) : this.batchSize;
+    const result = await this.read(this.id, null, size, null, signal);
+    if (signal.aborted || !result.ok) return result;
+    const { items, before, tip, owner } = result.value;
+    if (!items.length || this.owner && owner !== this.owner ||
+        items.some(item => item.conversationId !== this.id || this.retired.has(item.messageId)) ||
+        new Set(items.map(item => item.messageId)).size !== items.length) return result;
+
+    if (!this.messages.length) {
+      if (this.beforeHead.length && !joinWindows(items, this.beforeHead)) return result;
+      if (!this.accept(items, before, result.value.publicMessageIds)) return result;
+      this.goal = Math.max(this.goal, this.batchSize);
+      this.next = before;
+      if (before) this.used.add(before);
+      this.error = null;
+    } else {
+      // Only advance from the actual current tail. A slower response or a sibling from
+      // another tab must never replace a live suffix or change the older-page cursor.
+      const last = this.messages.at(-1)!;
+      const anchor = items.findIndex(row => row.messageId === last.messageId);
+      if (anchor < 0) return result;
+      const joined = joinWindows(this.messages, items.slice(0, anchor + 1));
+      if (!joined) return result;
+      if (anchor === items.length - 1) {
+        this.tip = tip ?? this.tip;
+        return result;
+      }
+      if (this.extendFromDom(items) === undefined) return result;
+    }
+    this.tip = tip ?? this.tip;
+    this.owner ??= owner;
+    this.publish();
+    this.notify();
+    return result;
+  }
+
   private clearTimer() {
     clearTimeout(this.timer);
     this.timer = undefined;
   }
 
   private cancelReads() {
+    this.refresh?.cancel();
     this.request?.abort();
     this.request = undefined;
     this.loading = this.waitingForHead = false;
@@ -343,6 +403,8 @@ export class ConversationDirectory implements TurnDirectory {
   }
 
   private async fill(automatic = false) {
+    this.refresh?.cancel();
+    let lastPage: Result<DirectoryPage> | undefined;
     const request = new AbortController();
     this.request = request;
     const abort = () => request.abort();
@@ -360,6 +422,7 @@ export class ConversationDirectory implements TurnDirectory {
         const size = this.verifyPage ? this.batchSize : Math.min(this.batchSize, this.goal - this.turns.length);
         const page = await this.read(this.id, this.next ?? null, size, this.owner, signal);
         if (signal.aborted) return;
+        lastPage = page;
         if (!page.ok) {
           this.waitingForHead = false;
           this.clearTimer();
@@ -412,6 +475,10 @@ export class ConversationDirectory implements TurnDirectory {
       if (this.request === request) {
         this.request = undefined;
         this.loading = false;
+        this.refresh?.completed(lastPage);
+        if (lastPage?.ok && this.lastWindow.some(row => row.role === 'user' && !this.published.has(row.messageId))) {
+          this.refresh?.soon();
+        }
         this.notify();
       }
     }

@@ -15,6 +15,10 @@ class HttpFailure extends HistoryError {
       'ChatGPT 暂时限制了历史读取频率，请稍后再试。' : 'ChatGPT 未能提供所选历史记录。');
   }
 }
+export function accessDenied(error: TurnMapError) {
+  return 'status' in error && (error.status === 401 || error.status === 403);
+}
+
 function changed(): never {
   throw new HistoryError('STALE_CURSOR', 'ChatGPT 历史分页在读取期间发生变化，请重新读取。');
 }
@@ -181,7 +185,7 @@ export function readDirectoryPage(id: string, before: string | null, size: numbe
       if (before) return changed();
       const records = branchRecords(data, id);
       return { items: directoryItems(id, records.records, publicMessageIds), publicMessageIds,
-        before: null, tip: String(data.current_node), owner: null };
+        before: null, tip: String(data.current_node), owner: null, fullGraph: true };
     }
     const page = historyPage(raw, id, !before, true);
     const sourceOwner = data.owner ?? data.conversation_owner ?? data.conversation_owner_id ?? data.owner_id ?? raw.owner;

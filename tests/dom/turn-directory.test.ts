@@ -180,6 +180,121 @@ it('bounds delayed rechecks and cancels the previous selection timers when the r
   } finally { life.abort(); vi.useRealTimers(); }
 });
 
+it('checks recent turns on a visible page, stops when disabled and ignores a sibling tail or a late response', async () => {
+  vi.useFakeTimers();
+  const life = new AbortController();
+  let server = [item(1), item(2)];
+  const read = vi.fn(async () => ok(server, null));
+  const d = new ConversationDirectory('c', 5, life.signal, read);
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  try {
+    d.setSilentRefresh(document, true);
+    d.start(); await vi.advanceTimersByTimeAsync(1);
+    server = [item(1), item(2), item(3)];
+    await vi.advanceTimersByTimeAsync(62_000);
+    expect(ids(d)).toEqual(['user1', 'user2', 'user3']);
+    expect(d.hasMore).toBe(false);
+    const notify = vi.fn();
+    d.subscribe(notify);
+    server = [item(1), item(2), item(33)];
+    await vi.advanceTimersByTimeAsync(62_000);
+    expect(ids(d)).toEqual(['user1', 'user2', 'user3']);
+    expect(notify).not.toHaveBeenCalled();
+    hidden.mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    read.mockClear();
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(read).not.toHaveBeenCalled();
+    let finish!: (page: Result<DirectoryPage>) => void;
+    read.mockImplementationOnce(() => new Promise(r => { finish = r; }));
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(read).toHaveBeenCalledOnce();
+    expect(d.loading).toBe(false);
+    d.setSilentRefresh(document, false);
+    finish(ok([item(3), item(4)], null));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(read).toHaveBeenCalledOnce();
+    expect(ids(d)).toEqual(['user1', 'user2', 'user3']);
+    d.observeSnapshot(view([item(3), item(5)], 1));
+    expect(d.has('user5')).toBe(true);
+  } finally { life.abort(); hidden.mockRestore(); vi.useRealTimers(); }
+});
+
+it('rechecks a missing tail once per burst and never rewinds a newer mounted prompt', async () => {
+  vi.useFakeTimers();
+  const life = new AbortController();
+  let finish!: (page: Result<DirectoryPage>) => void;
+  const read = vi.fn<() => Promise<Result<DirectoryPage>>>()
+    .mockResolvedValueOnce(ok([item(1), item(2)], null))
+    .mockImplementationOnce(() => new Promise(r => { finish = r; }));
+  const d = new ConversationDirectory('c', 2, life.signal, read);
+  try {
+    d.setSilentRefresh(document, true);
+    d.start(); await vi.advanceTimersByTimeAsync(1);
+    for (let n = 1; n <= 50; n++) d.observeSnapshot(view([item(3), { ...item(3, 'assistant'), preview: String(n) }], n));
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(read).toHaveBeenCalledTimes(2);
+    d.observeSnapshot(view([item(2), item(3), item(4)], 51));
+    finish(ok([item(2), item(3)], null));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(ids(d)).toEqual(['user1', 'user2', 'user3', 'user4']);
+    expect(d.error).toBeNull();
+    life.abort();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { life.abort(); vi.useRealTimers(); }
+});
+
+it('recovers a failed first read in the background and backs off after rate limiting', async () => {
+  vi.useFakeTimers();
+  const life = new AbortController();
+  const read = vi.fn<() => Promise<Result<DirectoryPage>>>()
+    .mockResolvedValueOnce({ ok: false, error: { code: 'UNAVAILABLE', message: 'offline' } })
+    .mockResolvedValueOnce(ok([item(1), item(2)], null))
+    .mockResolvedValueOnce({ ok: false, error: { code: 'BUSY', message: 'rate limited' } })
+    .mockResolvedValueOnce(ok([item(2), item(3)], null));
+  const d = new ConversationDirectory('c', 5, life.signal, read);
+  try {
+    d.setSilentRefresh(document, true);
+    d.start(); await vi.advanceTimersByTimeAsync(1);
+    expect(d.error).toBe('offline');
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(ids(d)).toEqual(['user1', 'user2']);
+    expect(d.error).toBeNull();
+    await vi.advanceTimersByTimeAsync(62_000);
+    expect(read).toHaveBeenCalledTimes(3);
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(170_000);
+    expect(read).toHaveBeenCalledTimes(3);
+    expect(d.error).toBeNull();
+    await vi.advanceTimersByTimeAsync(140_000);
+    expect(ids(d)).toEqual(['user1', 'user2', 'user3']);
+  } finally { life.abort(); vi.useRealTimers(); }
+});
+
+it('does not let a stale first recovery hide the only mounted window when it cannot be joined', async () => {
+  vi.useFakeTimers();
+  const life = new AbortController();
+  const read = vi.fn<() => Promise<Result<DirectoryPage>>>()
+    .mockResolvedValueOnce({ ok: false, error: { code: 'UNAVAILABLE', message: 'offline' } })
+    .mockResolvedValueOnce(ok([item(1), item(2)], null))
+    .mockResolvedValueOnce(ok([item(2), item(3), item(4)], 'older'));
+  const d = new ConversationDirectory('c', 3, life.signal, read);
+  try {
+    d.setSilentRefresh(document, true);
+    d.start(); await vi.advanceTimersByTimeAsync(1);
+    d.observeSnapshot(view([item(3), item(4)], 1));
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(ids(d)).toEqual(['user3', 'user4']);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(ids(d)).toEqual(['user2', 'user3', 'user4']);
+    expect(d.hasMore).toBe(true);
+  } finally { life.abort(); vi.useRealTimers(); }
+});
+
 it('slices oversized pages by questions, keeps their answers and uses spare rounds before another request', async () => {
   const all = Array.from({ length: 9 }, (_, i) => [item(i), item(i, 'assistant')]).flat();
   const read = vi.fn(async () => ok(all, null));

@@ -331,9 +331,40 @@ test('only confirms a tall message once its beginning is on screen', async ({ pa
   expect(await target.evaluate(el => el.getBoundingClientRect().top)).toBeGreaterThanOrEqual(0);
 });
 
-test('times out an ignored native request with an exact permalink and no scroll probe or reload', async ({ page }) => {
+for (const action of ['ignored', 'consumed without scrolling', 'covered by a fixed header']) {
+  test('recovers the exact offscreen prompt when the native jump is ' + action, async ({ page }) => {
+    const last = await openTimeline(page, true);
+    const target = page.locator('[data-chatgpt-search-message-ids="q23"]');
+    await target.evaluate((box, action) => {
+      document.body.insertAdjacentHTML('beforeend', '<header style="position:fixed;inset:0 0 auto;height:60px;background:white"></header>');
+      window.addEventListener('popstate', () => {
+        const url = new URL(location.href);
+        if (url.searchParams.get('messageId') !== 'q23') return;
+        document.body.dataset.count = String(Number(document.body.dataset.count ?? 0) + 1);
+        if (action === 'ignored') return;
+        if (action === 'covered by a fixed header') box.scrollIntoView({ block: 'start' });
+        url.searchParams.delete('messageId');
+        history.replaceState(history.state, '', url);
+      });
+    }, action);
+    await last.click();
+    await expect.poll(() => target.evaluate(el => {
+      const { x, y, width } = el.getBoundingClientRect();
+      return el.contains(document.elementFromPoint(x + width / 2, y + 8));
+    }), { timeout: 5500 }).toBe(true);
+    await expect(page).toHaveURL(/\?keep=1#kept$/u);
+    await expect(page.locator('body')).toHaveAttribute('data-count', '1');
+    await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  });
+}
+
+test('keeps the exact permalink and avoids blind scrolls or reloads when no usable anchor remains', async ({ page }) => {
   const last = await openTimeline(page, true);
   const href = await last.getAttribute('href');
+  // No mounted message, shell or known neighbor is available to recover this jump.
+  await page.locator('[data-thread-find-target]').evaluate(el => {
+    el.innerHTML = '<div style="height:10000px"></div>';
+  });
   await last.click();
   await expect(page).toHaveURL(/messageId=q23/u);
   const link = page.getByRole('link', { name: '在新标签页打开这条消息' });

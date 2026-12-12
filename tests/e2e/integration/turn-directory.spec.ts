@@ -10,14 +10,14 @@ const message = (n: number, role: 'user' | 'assistant') => ({
   content: { content_type: 'text', parts: [(role === 'user' ? '继续 ' : '长回答内容。'.repeat(2000)) + n] },
 });
 
-async function longPage(page: Page, count: number) {
+async function longPage(page: Page, count: number, mounted = [count - 2, count - 1, count]) {
   const id = conversationId();
   const calls: { before: number; size: number }[] = [];
   const address = 'https://chatgpt.com/g/g-p-rail/c/' + id;
   await page.route(address + '**', r => r.fulfill({ contentType: 'text/html; charset=utf-8', body:
     '<!doctype html><style>body{margin:0}#feed{height:400px;overflow:auto}article{height:280px}</style>' +
     '<main><div id="feed" role="region" data-app-action-timeline-scroll><div data-thread-find-target="conversation" ' +
-    'data-chatgpt-conversation-selection-target="' + id + '">' + [count - 2, count - 1, count].map(row).join('') +
+    'data-chatgpt-conversation-selection-target="' + id + '">' + mounted.map(row).join('') +
     '</div></div></main>' }));
   await page.route('https://chatgpt.com/api/auth/session', r => r.fulfill({ json: { accessToken: 'isolated-fixture' } }));
   await page.route('https://chatgpt.com/backend-api/conversations/' + id + '**', r => {
@@ -176,6 +176,135 @@ test('resumes capture of new prompts after returning from a disjoint virtual win
   await feed.evaluate((el, html) => { el.innerHTML = html; }, [88, 89, 90, 91].map(row).join(''));
   await expect(page.getByRole('button', { name: '定位到 继续 91', exact: true })).toBeVisible();
   await expect(option).toHaveAttribute('aria-setsize', '16');
+});
+
+test('silently joins a detached new question without collapsing the expanded rail or scrolling the chat', async ({ page }) => {
+  const { rail, id, calls } = await longPage(page, 38);
+  const first = rail.getByRole('option').first();
+  const older = page.getByRole('button', { name: '加载更早 15 轮' });
+  await expect(first).toHaveAttribute('aria-setsize', '15');
+  await older.click();
+  await expect(first).toHaveAttribute('aria-setsize', '30');
+  const reads: (string | null)[] = [];
+  await page.route('https://chatgpt.com/backend-api/conversations/' + id + '**', route => {
+    const before = new URL(route.request().url()).searchParams.get('before');
+    reads.push(before);
+    const start = before ? 1 : 36;
+    const end = before ? 8 : 39;
+    const messages = Array.from({ length: end - start + 1 }, (_, i) =>
+      [message(i + start, 'user'), message(i + start, 'assistant')]).flat();
+    return route.fulfill({ json: { conversation_id: id, current_node: 'a39', owner: { id: 'owner-1' }, messages,
+      page_info: { has_previous_page: !before, start_cursor: before ? null : '36' } } });
+  });
+  // The site recycled all three mounted turns. Only the fresh server page can prove the gap.
+  await page.locator('#feed').evaluate((feed, html) => {
+    feed.firstElementChild!.innerHTML = '<div style="height:1000px"></div>' + html;
+    feed.scrollTop = 137;
+    const draft = document.createElement('textarea');
+    draft.value = '未发送的草稿';
+    document.body.append(draft);
+    draft.focus({ preventScroll: true });
+  }, row(39));
+  await expect(first).toHaveAttribute('aria-setsize', '31', { timeout: 7000 });
+  expect(await page.locator('#feed').evaluate(el => el.scrollTop)).toBe(137);
+  await expect(page.locator('textarea')).toBeFocused();
+  await expect(page.locator('textarea')).toHaveValue('未发送的草稿');
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  expect(calls).toHaveLength(2);
+  await older.click();
+  await expect(first).toHaveAttribute('aria-setsize', '39');
+  await rail.press('End');
+  await expect(rail.getByRole('option', { name: '提问 39，继续 39' })).toBeInViewport();
+  expect(reads).toEqual([null, '9']);
+});
+
+test('the silent refresh switch applies to an open chat, while ordinary live capture stays on', async ({ page, context }) => {
+  const { rail, id, calls } = await longPage(page, 12);
+  const first = rail.getByRole('option').first();
+  await expect(first).toHaveAttribute('aria-setsize', '12');
+  const next = context.waitForEvent('page');
+  await page.keyboard.press('Alt+Shift+O');
+  const options = await next;
+  const toggle = options.getByRole('checkbox', { name: '静默更新导航条' });
+  await expect(toggle).toBeChecked();
+  try {
+    await toggle.uncheck();
+    await expect(options.getByRole('status')).toContainText('已保存');
+    await options.reload();
+    await expect(toggle).not.toBeChecked();
+    await page.bringToFront();
+    await page.locator('[data-thread-find-target]').evaluate((el, html) => el.insertAdjacentHTML('beforeend', html), row(13));
+    await expect(first).toHaveAttribute('aria-setsize', '13');
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await page.waitForTimeout(1800);
+    expect(calls).toHaveLength(1);
+    await page.route('https://chatgpt.com/backend-api/conversations/' + id + '?**', route => route.fulfill({
+      json: { conversation_id: id, current_node: 'q14', owner: { id: 'owner-1' },
+        messages: [message(13, 'user'), message(13, 'assistant'), message(14, 'user')],
+        page_info: { has_previous_page: true, start_cursor: '13' } },
+    }));
+    await toggle.check();
+    await expect(options.getByRole('status')).toContainText('已保存');
+    await page.bringToFront();
+    await expect(first).toHaveAttribute('aria-setsize', '14', { timeout: 6000 });
+    await expect(rail.getByRole('option', { name: '提问 14，继续 14' })).toBeAttached();
+  } finally {
+    if (!await toggle.isChecked()) {
+      await toggle.check();
+      await expect(options.getByRole('status')).toContainText('已保存');
+    }
+    await options.close();
+  }
+});
+
+for (const { indexed, batches, number } of [
+  { indexed: false, batches: 1, number: 986 }, { indexed: true, batches: 1, number: 986 },
+  { indexed: false, batches: 4, number: 941 },
+]) test('seeks prompt ' + number + ' of 1000 from a partial directory, locally indexed: ' + indexed, async ({ page }) => {
+  const { rail, calls } = await longPage(page, 1000, indexed ? [986] : [998, 999, 1000]);
+  await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', '15');
+  for (let count = 2; count <= batches; count++) {
+    await page.getByRole('button', { name: '加载更早 15 轮' }).click();
+    await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', String(count * 15));
+  }
+  const panel = page.getByRole('button', { name: '打开对话导航' });
+  await panel.click();
+  await page.getByRole('tab', { name: '目录', exact: true }).click();
+  await expect(page.getByRole('button', { name: '定位到 继续 ' + (indexed ? 986 : 1000), exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  const feed = page.locator('#feed');
+  const trace = await feed.evaluateHandle((el, rows) => {
+    const layer = el.firstElementChild!;
+    const state = { minimum: Infinity, requests: [] as string[] };
+    const spacer = (n: number) => '<div style="height:' + n * 280 + 'px"></div>';
+    el.setAttribute('style', 'overflow-anchor:none');
+    function render() {
+      const first = Math.max(0, Math.floor(el.scrollTop / 280) - 1);
+      const end = Math.min(first + 5, rows.length);
+      state.minimum = Math.min(state.minimum, el.scrollTop);
+      layer.innerHTML = spacer(first) + rows.slice(first, end).join('') + spacer(rows.length - end);
+    }
+    layer.innerHTML = spacer(rows.length);
+    el.scrollTop = el.scrollHeight;
+    render();
+    el.addEventListener('scroll', render);
+    window.addEventListener('popstate', () => {
+      const url = new URL(location.href);
+      state.requests.push(String(url.searchParams.get('messageId')));
+      url.searchParams.delete('messageId');
+      history.replaceState(history.state, '', url);
+    });
+    return state;
+  }, Array.from({ length: 1000 }, (_, i) => row(i + 1)));
+  await rail.press('Home');
+  await rail.getByRole('option', { name: '提问 1，继续 ' + number }).click();
+  const target = feed.locator('[data-chatgpt-search-message-ids="q' + number + '"]');
+  await expect(target).toBeInViewport({ ratio: 1, timeout: 7000 });
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  const { minimum, requests } = await trace.jsonValue();
+  expect(minimum).toBeGreaterThan((number - 10) * 280);
+  expect(requests).toEqual(['q' + number]);
+  expect(calls).toHaveLength(batches);
 });
 
 test('keyboard focus stays on the newly opened earlier batch', async ({ page }) => {

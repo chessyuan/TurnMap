@@ -66,6 +66,48 @@ test('loads successive older pages when prepending history leaves the scroller a
   await expect(page.locator('[data-message-id="p6"]')).toBeInViewport({ timeout: 8_000 });
 });
 
+test('recovers an unmounted target in a thousand-turn timeline when the site consumes the link without moving', async ({ page }) => {
+  const id = conversationId();
+  const rows = Array.from({ length: 1000 }, (_, i) =>
+    '<article data-message-author-role="user" data-message-id="m' + i + '">继续</article>');
+  await page.route(url(id), route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<!doctype html><style>#thread{height:400px;overflow:auto;overflow-anchor:none}article{height:100px}</style>' +
+    '<main><div id="thread" role="region" data-app-action-timeline-scroll><div data-thread-find-target="conversation" ' +
+    'data-chatgpt-conversation-selection-target="' + id + '">' + rows.join('') + '</div></div></main>',
+  }));
+  await page.goto(url(id));
+  const rail = page.getByRole('listbox', { name: '提问导航' });
+  await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', '1000', { timeout: 15_000 });
+  await page.locator('#thread').evaluate((feed, rows) => {
+    const layer = feed.firstElementChild!;
+    const render = () => {
+      const start = Math.max(0, Math.floor(feed.scrollTop / 100) - 2);
+      const end = Math.min(1000, start + 9);
+      layer.innerHTML = '<div style="height:' + start * 100 + 'px"></div>' + rows.slice(start, end).join('') +
+        '<div style="height:' + (1000 - end) * 100 + 'px"></div>';
+    };
+    feed.scrollTop = feed.scrollHeight;
+    render();
+    feed.addEventListener('scroll', render);
+    window.addEventListener('popstate', () => {
+      const address = new URL(location.href);
+      feed.setAttribute('data-request', String(address.searchParams.get('messageId')));
+      address.searchParams.delete('messageId');
+      history.replaceState(history.state, '', address);
+    });
+  }, rows);
+  for (const n of [1, 1000]) {
+    const target = page.locator('[data-message-id="m' + (n - 1) + '"]');
+    await expect(target).toHaveCount(0);
+    await rail.press(n === 1 ? 'Home' : 'End');
+    await rail.getByRole('option', { name: '提问 ' + n + '，继续', exact: true }).click();
+    await expect(page.locator('#thread')).toHaveAttribute('data-request', 'm' + (n - 1));
+    await expect(target).toBeInViewport({ ratio: 1, timeout: 8000 });
+    await expect(page.locator('.tm-rail-status')).toBeEmpty();
+    expect(await page.locator('article').count()).toBeLessThanOrEqual(9);
+  }
+});
+
 for (const reverse of [false, true]) {
   test('rail seeks both ways in 1,000 indexed turns with ' + (reverse ? 'reversed' : 'normal') + ' scrolling', async ({ page }) => {
     const id = conversationId();

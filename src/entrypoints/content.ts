@@ -38,8 +38,7 @@ async function start() {
     const index = await data.getIndex(id, signal);
     if (!index.ok) return index;
     const local = index.value?.items ?? [];
-    const items = id === currentId && directory?.has(messageId) && !local.some(item => item.messageId === messageId)
-      ? directory.messagesWith(local) : local;
+    const items = id === currentId && directory?.has(messageId) ? directory.seekOrder(local) : local;
     return { ok: true, value: items.map(item => item.messageId) };
   });
   const host = ensureHost(document);
@@ -69,6 +68,7 @@ async function start() {
       const batch = () => settings.directoryBatchSize ?? DEFAULT_SETTINGS.directoryBatchSize;
       const pages = branchPages(id, batch);
       const turns = directory = new ConversationDirectory(id, batch(), signal, pages.read);
+      turns.setSilentRefresh(document, settings.railVisible && settings.silentDirectoryRefresh !== false);
       const observe = turns.observeSnapshot.bind(turns);
       const applySnapshot = branchCapture({ repository: data, adapter, observe,
         head: pages.head, read: readDirectoryPage });
@@ -111,6 +111,7 @@ async function start() {
       if (signal.aborted || !result.ok) return;
       settings = result.value;
       directory?.setBatchSize(settings.directoryBatchSize ?? DEFAULT_SETTINGS.directoryBatchSize);
+      directory?.setSilentRefresh(document, settings.railVisible && settings.silentDirectoryRefresh !== false);
       if (settings.railVisible) directory?.start();
       currentRail?.setPreferences(railPreferences(settings));
       currentPanel?.setPreferences(settings);

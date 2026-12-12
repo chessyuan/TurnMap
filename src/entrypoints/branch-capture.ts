@@ -1,5 +1,5 @@
 import type { DirectoryPage } from '../content/adapters/chatgpt/turn-directory';
-import { readDirectoryPage } from '../content/adapters/chatgpt/account-history';
+import { accessDenied, readDirectoryPage } from '../content/adapters/chatgpt/account-history';
 import type { ChatGPTAdapter, ConversationIndex, ConversationSnapshot, MessageRepository, Result } from '../shared';
 import { failure } from './protocol';
 
@@ -103,10 +103,19 @@ export function branchCapture({ repository, adapter, observe, head, read }: Capt
     const id = snapshot.metadata.conversationId;
     let fresh = !!snapshot.branchSwitch || !!selectedFrom;
     let latest = await head(signal, fresh);
-    if (!latest.ok || signal.aborted || !latest.value.publicMessageIds) return;
+    if (signal.aborted) return;
+    if (!latest.ok) {
+      if (selectedFrom && latest.error.code === 'UNAVAILABLE' && !accessDenied(latest.error)) return 'lagging';
+      return;
+    }
+    if (!latest.value.publicMessageIds) return;
     const mounted = snapshot.messages;
     let ids = new Set(latest.value.publicMessageIds);
-    if (!initial && !fresh && mounted.some(m => ids.has(m.messageId)) && mounted.some(m => !ids.has(m.messageId))) {
+    const first = mounted.findIndex(m => ids.has(m.messageId));
+    // A virtual window can extend past the start of the latest page without changing branches.
+    const crossesStart = latest.value.before !== null && first > 0 &&
+      mounted[first]!.messageId === latest.value.publicMessageIds[0] && mounted.slice(first).every(m => ids.has(m.messageId));
+    if (!initial && !fresh && !crossesStart && first >= 0 && mounted.some(m => !ids.has(m.messageId))) {
       // An unlabelled edit can disagree with the cached page while sharing an earlier message.
       latest = await head(signal, true);
       if (!latest.ok || signal.aborted || !latest.value.publicMessageIds) return;

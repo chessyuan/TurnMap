@@ -1,6 +1,6 @@
 import type { MessageRef, Result } from '../../../shared';
 import { holdLanding, listenForScrollIntent, type Landing } from './anchor';
-import { followNativeLink, nativeMessageLink } from './native-navigation';
+import { followNativeLink, nativeMessageLink, startsOnScreen } from './native-navigation';
 import { boundPage, conversationRoot, problem } from './page';
 import { alignMessage, ScrollAttempts, scrollContainer, visibleBounds, waitForLayout } from './scroll';
 import { IndexedScroll } from './seek';
@@ -31,12 +31,14 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
   signal?.addEventListener('abort', stop, { once: true, signal: life.signal });
   const reader = new TurnReader(target.conversationId, owners);
   const href = nativeMessageLink(doc, target);
+  const deadline = Date.now() + 15_000;
   if (href) {
-    try { return await followNativeLink(doc, target, href, reader, life.signal, newlyAppended); }
-    finally { stop(); }
+    const result = await followNativeLink(doc, target, href, reader, life.signal, newlyAppended, deadline);
+    if (result.ok || result.error.code !== 'NOT_RENDERED' || Date.now() >= deadline) { stop(); return result; }
   }
   const attempts = new ScrollAttempts();
-  const seek = (recovering = false) => seekMessage(doc, target, reader, life.signal, readOrder, recovering, attempts);
+  const seek = (recovering = false) => seekMessage(doc, target, reader, life.signal, readOrder, recovering, attempts,
+    recovering ? Date.now() + 15_000 : deadline, !!href);
   const first = await seek();
   if (!first.ok) { stop(); return first; }
   if (life.signal.aborted) return { ok: false, error: problem('ABORTED') };
@@ -49,10 +51,10 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
 }
 
 async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader, signal: AbortSignal,
-  readOrder: ReadMessageOrder | undefined, recovering: boolean, attempts: ScrollAttempts): Promise<Result<Landing>> {
+  readOrder: ReadMessageOrder | undefined, recovering: boolean, attempts: ScrollAttempts, deadline: number,
+  nativeFallback: boolean): Promise<Result<Landing>> {
   const view = doc.defaultView!;
   const started = Date.now();
-  const deadline = started + 15_000;
   let seeker: IndexedScroll | undefined;
   let orderRequest: AbortController | undefined;
   let order: Result<readonly string[]> | undefined;
@@ -75,10 +77,10 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
     while (Date.now() < deadline) {
       const active = boundPage(doc, target.conversationId, signal);
       if (!active.ok) return active;
-      if (inputAfterAim) return { ok: false, error: problem('ABORTED') };
+      if (inputAfterAim || nativeFallback && userInputAt !== undefined) return { ok: false, error: problem('ABORTED') };
       const root = conversationRoot(doc);
       if (!root) {
-        if (!recovering && !aim && !shell && !seeker) return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
+        if (!nativeFallback && !recovering && !aim && !shell && !seeker) return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };
         await waitForLayout(view, 64, signal);
         continue;
       }
@@ -105,7 +107,7 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
         }
         // Streaming can move the target on every sample. Verify the live ID at its corrected
         // position and let the layout observer handle later frames without waiting for quiet.
-        if (verifying && visibleBounds(doc, exact) &&
+        if (verifying && (nativeFallback ? startsOnScreen(doc, exact) : visibleBounds(doc, exact)) &&
             (!displaced || reader.find(root, target.messageId, target.headingId) === exact)) {
           reached = true;
           return { ok: true, value: { element: exact, scroller, top: exact.getBoundingClientRect().top } };
