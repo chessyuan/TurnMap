@@ -1,5 +1,5 @@
 import type { MessageRef, Result } from '../../../shared';
-import { listenForScrollIntent } from './anchor';
+import { listenForScrollIntent, type Landing } from './anchor';
 import { activePage, boundPage, problem } from './page';
 import { alignMessage, scrollContainer, visibleBounds, waitForLayout } from './scroll';
 import type { TurnReader } from './turns';
@@ -49,15 +49,17 @@ export function startsOnScreen(doc: Document, element: Element) {
 }
 
 export async function followNativeLink(doc: Document, target: MessageRef, href: string, reader: TurnReader,
-  signal: AbortSignal, newlyAppended: boolean, deadline: number): Promise<Result<void>> {
+  signal: AbortSignal, newlyAppended: boolean, deadline: number): Promise<Result<Landing>> {
   const view = doc.defaultView!;
   const url = new URL(href);
   const inputs = new AbortController();
   const active = AbortSignal.any([signal, inputs.signal]);
   listenForScrollIntent(doc, event => { if (event.isTrusted) inputs.abort(); }, active);
   let sent = false;
-  let headingAligned = false;
-  let seen: Element | undefined;
+  let adjusted = false;
+  function landed(element: Element): Result<Landing> {
+    return { ok: true, value: { element, scroller: scrollContainer(doc, element), top: element.getBoundingClientRect().top } };
+  }
   function withdraw() {
     // A later click may already own the same URL. Withdraw synchronously during cancellation.
     if (!sent) return;
@@ -72,7 +74,7 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
     const start = boundPage(doc, target.conversationId, active);
     if (!start.ok) return start;
     // A sent bubble can be visible before the site's message route knows its ID.
-    // Confirm the exact mounted prompt across layout frames without starting a route.
+    // The caller holds and verifies the mounted prompt across layout frames.
     if (!target.headingId && !new URL(doc.location.href).searchParams.has('messageId')) {
       const find = () => {
         const root = transcript(doc, target.conversationId);
@@ -82,10 +84,7 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
       const visible = before && startsOnScreen(doc, before);
       if (before && (visible || newlyAppended)) {
         if (!visible) alignMessage(doc, before, scrollContainer(doc, before));
-        await waitForLayout(view, 24, active);
-        const current = boundPage(doc, target.conversationId, active);
-        if (!current.ok) return current;
-        if (before === find() && startsOnScreen(doc, before)) return { ok: true, value: undefined };
+        if (before === find() && startsOnScreen(doc, before)) return landed(before);
       }
     }
     if (doc.location.href !== url.href) {
@@ -109,24 +108,24 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
         if (pending === null) sent = false;
         const root = transcript(doc, target.conversationId);
         const element = root && reader.find(root, target.messageId, target.headingId);
-        if (pending === null && element && target.headingId && !headingAligned) {
-          headingAligned = true;
-          const scroller = scrollContainer(doc, element);
-          const frame = scroller === doc.scrollingElement ? null : visibleBounds(doc, scroller);
-          const top = frame?.top ?? 0;
-          const height = (frame?.bottom ?? view.innerHeight) - top;
-          scroller.scrollTo({ top: scroller.scrollTop + element.getBoundingClientRect().top - top - Math.min(96, height / 4),
-            behavior: 'instant' });
+        if (pending === null && element && !adjusted) {
+          // Once the site consumes the ID, fix a covered first line before the next paint.
+          // A target still offscreen may be in the middle of a native virtual-list jump.
+          const bounds = visibleBounds(doc, element);
+          if (target.headingId || (bounds && element.getBoundingClientRect().top >= bounds.top - 2 && !startsOnScreen(doc, element))) {
+            adjusted = true;
+            const scroller = scrollContainer(doc, element);
+            const frame = scroller === doc.scrollingElement ? null : visibleBounds(doc, scroller);
+            const top = frame?.top ?? 0;
+            const height = (frame?.bottom ?? view.innerHeight) - top;
+            scroller.scrollTo({ top: scroller.scrollTop + element.getBoundingClientRect().top - top - Math.min(96, height / 4),
+              behavior: 'instant' });
+          }
         }
-        if (element && startsOnScreen(doc, element)) {
-          if (seen === element) return { ok: true, value: undefined };
-          seen = element;
-        } else {
-          seen = undefined;
-          if (idle >= (pending === null ? 1200 : element ? 2200 : 5000)) break;
-        }
+        if (element && startsOnScreen(doc, element)) return landed(element);
+        if (idle >= (pending === null ? 1200 : element ? 2200 : 5000)) break;
       }
-      await waitForLayout(view, 80, active);
+      await waitForLayout(view, 80, active, (view as Window & { navigation?: EventTarget }).navigation);
     }
     return { ok: false, error: problem('NOT_RENDERED') };
   } catch {

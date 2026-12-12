@@ -32,21 +32,37 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
   const reader = new TurnReader(target.conversationId, owners);
   const href = nativeMessageLink(doc, target);
   const deadline = Date.now() + 15_000;
-  if (href) {
-    const result = await followNativeLink(doc, target, href, reader, life.signal, newlyAppended, deadline);
-    if (result.ok || result.error.code !== 'NOT_RENDERED' || Date.now() >= deadline) { stop(); return result; }
-  }
   const attempts = new ScrollAttempts();
+  const native = href ? await followNativeLink(doc, target, href, reader, life.signal, newlyAppended, deadline) : null;
+  if (native && !native.ok && (native.error.code !== 'NOT_RENDERED' || Date.now() >= deadline)) {
+    stop();
+    return native;
+  }
   const seek = (recovering = false) => seekMessage(doc, target, reader, life.signal, readOrder, recovering, attempts,
     recovering ? Date.now() + 15_000 : deadline, !!href);
-  const first = await seek();
+  const first = native?.ok ? native : await seek();
   if (!first.ok) { stop(); return first; }
   if (life.signal.aborted) return { ok: false, error: problem('ABORTED') };
   const find = () => {
     const root = conversationRoot(doc);
     return root ? reader.find(root, target.messageId, target.headingId) : undefined;
   };
-  holdLanding(doc, target.conversationId, first.value, life.signal, stop, find, () => seek(true), attempts);
+  holdLanding(doc, target.conversationId, first.value, life.signal, stop, find, attempts,
+    href ? undefined : () => seek(true));
+  if (native?.ok) {
+    // Start protecting the first verified frame immediately. A long answer can
+    // expand between this frame and the second identity/visibility check.
+    const verifyBy = Math.min(deadline, Date.now() + 1200);
+    do {
+      await waitForLayout(doc.defaultView!, 32, life.signal);
+      const current = boundPage(doc, target.conversationId, life.signal);
+      if (!current.ok) { stop(); return current; }
+      const exact = find();
+      if (exact && startsOnScreen(doc, exact)) return { ok: true, value: undefined };
+    } while (Date.now() < verifyBy);
+    stop();
+    return notRendered();
+  }
   return { ok: true, value: undefined };
 }
 
@@ -101,8 +117,12 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
         const verifying = aim !== undefined;
         const displaced = !aim || aim.scroller !== scroller || Math.abs(top - aim.top) > 1;
         if (displaced) {
-          remember(scroller);
-          alignMessage(doc, exact, scroller);
+          // The seek itself may have placed the exact first line in reading space.
+          // Do not make a second visible jump just to center an already readable ID.
+          if (recovering || !(seeker || shell) || !startsOnScreen(doc, exact)) {
+            remember(scroller);
+            alignMessage(doc, exact, scroller);
+          }
           aim = { element: exact, scroller, top: exact.getBoundingClientRect().top, scrollTop: scroller.scrollTop, extent: scroller.scrollHeight, at: now };
         }
         // Streaming can move the target on every sample. Verify the live ID at its corrected

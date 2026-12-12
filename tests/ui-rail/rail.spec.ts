@@ -106,6 +106,81 @@ test('keeps recent ticks in view on approach and follows new prompts only while 
   expect(await rail.evaluate(el => el.scrollTop)).toBe(180);
 });
 
+test('keeps the clicked tick still while an unsettled jump visits temporary windows', async ({ page }) => {
+  await start(page, 1000);
+  await page.evaluate(() => window.railFixture.mode('hold'));
+  await list(page).press('End');
+  await option(page, 1000).click();
+  const positions = await list(page).evaluate(async rail => {
+    const positions = [rail.scrollTop];
+    const f = window.railFixture;
+    for (const i of [240, 740, 999]) {
+      f.reportReading({ conversationId: 'rail-fixture', messageId: 'msg-' + i });
+      await new Promise(resolve => requestAnimationFrame(resolve));
+      positions.push(rail.scrollTop);
+    }
+    f.release();
+    return positions;
+  });
+  expect(new Set(positions).size).toBe(1);
+  await expect(option(page, 1000)).toHaveAttribute('aria-current', 'location');
+  await page.evaluate(() => window.railFixture.readAt(10));
+  await expect(option(page, 11)).toHaveAttribute('aria-current', 'location');
+});
+
+test('does not pull the rail back when the reader is already choosing the next tick', async ({ page }) => {
+  await start(page, 1000);
+  await page.evaluate(() => window.railFixture.mode('hold'));
+  await list(page).press('End');
+  await option(page, 1000).click();
+  const position = await list(page).evaluate(async rail => {
+    const f = window.railFixture;
+    f.reportReading({ conversationId: 'rail-fixture', messageId: 'msg-999' });
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    rail.scrollTop = 0;
+    f.release();
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    return rail.scrollTop;
+  });
+  expect(position).toBe(0);
+  await expect(option(page, 1)).toBeInViewport({ ratio: 1 });
+});
+
+test('a late reading observation cannot replace the keyboard selection before activation', async ({ page }) => {
+  await start(page, 1000);
+  await page.evaluate(() => {
+    window.railFixture.setPreferences({ previewEnabled: false });
+    window.railFixture.readAt(970);
+  });
+  await expect(option(page, 971)).toHaveAttribute('aria-current', 'location');
+  await list(page).press('Home');
+  await expect(option(page, 1)).toHaveAttribute('data-focus', '');
+  await page.evaluate(async () => {
+    window.railFixture.reportReading({ conversationId: 'rail-fixture', messageId: 'msg-985' });
+    await new Promise(resolve => requestAnimationFrame(resolve));
+  });
+  await list(page).press('Enter');
+  expect(await page.evaluate(() => window.railFixture.calls.at(-1)?.messageId)).toBe('msg-0');
+  // At the top scroll limit, other short rows also fit above the reading line.
+  await expect(page.locator('main article').first()).toBeInViewport({ ratio: 1 });
+});
+
+test('a directory update between pointer down and click cannot substitute the neighboring message', async ({ page }) => {
+  await start(page, 10, false, false, true);
+  await option(page, 4).hover();
+  await page.mouse.down();
+  try {
+    await page.evaluate(() => {
+      const f = window.railFixture;
+      f.publish([{ ...f.messages[0]!, messageId: 'earlier' }, ...f.messages]);
+    });
+    await expect(option(page, 4)).toHaveAttribute('href', /#msg-2$/);
+  } finally {
+    await page.mouse.up();
+  }
+  expect(await page.evaluate(() => window.railFixture.calls.at(-1)?.messageId)).toBe('msg-3');
+});
+
 test('retains keyboard navigation and applies side and visibility from settings', async ({ page }) => {
   await start(page, 1000);
   const viewport = list(page);

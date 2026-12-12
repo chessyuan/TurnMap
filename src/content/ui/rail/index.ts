@@ -58,6 +58,8 @@ export function mountRail(
   let readingId: MessageId | null = null;
   const tickForMessage = new Map<MessageId, MessageId>();
   let cursor: MessageId | null = null;
+  let choosingByKey = false;
+  let pressed: { id: MessageId; x: number; y: number } | undefined;
   let previewId: MessageId | null = null;
   let hoverPoint: { pointerId: number; x: number; y: number; messageId: MessageId } | undefined;
   let describedRow: Element | undefined;
@@ -125,10 +127,14 @@ export function mountRail(
     if (!signal.aborted && !frame) frame = win.requestAnimationFrame(() => { frame = 0; render(); });
   }
 
-  function followReading() {
+  function followReading(keepPosition = false) {
+    // The site can render several intermediate windows. Keep the selected tick under
+    // the pointer until the jump settles, then apply the latest real observation.
+    if (pending) return false;
     const id = readingId === null ? null : tickForMessage.get(readingId) ?? null;
     if (id === active) return false;
     active = id;
+    if (keepPosition || (choosingByKey && cursor !== null) || (previewId && previewId === hoverPoint?.messageId)) return true;
     browsingEarlier = false;
     if (id !== null && cursor !== null && cursor !== id && list.element.matches(':focus-visible')) {
       cursor = id;
@@ -198,7 +204,7 @@ export function mountRail(
     if (previewId !== null && list.indexOf(previewId) < 0) hidePreview();
     if (list.indexOf(cursor) < 0) cursor = null;
     updateChrome();
-    if (!followReading() && !browsingEarlier) {
+    if (!followReading() && !pending && !browsingEarlier) {
       if (pinned) list.ensureVisible(ticks.at(-1)!.messageId);
       else if (oldPosition !== list.indexOf(anchor)) list.ensureVisible(anchor);
     }
@@ -233,6 +239,8 @@ export function mountRail(
     if (prefs.hidden || !prefs.previewEnabled || filterChanged) hidePreview();
     if (prefs.hidden || filterChanged) {
       cursor = null;
+      choosingByKey = false;
+      pressed = undefined;
       stopLocate();
       clearStatus();
     }
@@ -258,7 +266,9 @@ export function mountRail(
 
   async function locate(item: NavigationItem) {
     stopLocate();
+    choosingByKey = false;
     const operation = new AbortController();
+    const clickedAt = list.element.scrollTop;
     pending = { messageId: item.messageId, controller: operation };
     hidePreview();
     clearStatus();
@@ -285,6 +295,8 @@ export function mountRail(
       if (pending?.controller === operation) {
         win.clearTimeout(progressTimer);
         pending = null;
+        // The reader may already have scrolled the rail to choose another turn.
+        if (followReading(list.element.scrollTop !== clickedAt)) render();
         if (statusTarget === item.messageId && status.textContent === progressText) clearStatus();
       }
     }
@@ -293,6 +305,7 @@ export function mountRail(
   function moveCursor(index: number) {
     const item = list.items[Math.max(0, Math.min(list.items.length - 1, index))];
     if (!item) return;
+    choosingByKey = true;
     cursor = item.messageId;
     list.ensureVisible(cursor);
     render();
@@ -316,7 +329,7 @@ export function mountRail(
         if (item && !event.repeat) void locate(item);
         break;
       }
-      case 'Escape': hidePreview(); break;
+      case 'Escape': choosingByKey = false; hidePreview(); break;
       default: return;
     }
     event.preventDefault();
@@ -326,9 +339,24 @@ export function mountRail(
   list.element.addEventListener('focus', () => {
     if (!restoringFocus && list.element.matches(':focus-visible')) moveCursor(browsingEarlier ? 0 : Math.max(0, list.indexOf(active)));
   }, { signal });
-  list.element.addEventListener('blur', () => { cursor = null; hidePreview(); render(); }, { signal });
-  list.element.addEventListener('click', (event) => {
+  list.element.addEventListener('blur', () => { choosingByKey = false; cursor = null; hidePreview(); render(); }, { signal });
+  list.element.addEventListener('pointerdown', event => {
     const item = list.itemFrom(event.target);
+    pressed = event.button === 0 && item ? { id: item.messageId, x: event.clientX, y: event.clientY } : undefined;
+  }, { signal });
+  list.element.addEventListener('pointercancel', () => { pressed = undefined; }, { signal });
+  list.element.addEventListener('click', (event) => {
+    const down = pressed;
+    pressed = undefined;
+    let item = list.itemFrom(event.target);
+    // A refresh can reuse the pressed row for another ID, or move the whole list
+    // under a stationary pointer. Never activate the newly substituted message.
+    if (event.detail && down && item?.messageId !== down.id) {
+      event.preventDefault();
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey ||
+          Math.hypot(event.clientX - down.x, event.clientY - down.y) > 6) return;
+      item = list.items[list.indexOf(down.id)];
+    }
     if (item) {
       if ((event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) && list.rowFor(item.messageId)?.hasAttribute('href')) return;
       event.preventDefault();

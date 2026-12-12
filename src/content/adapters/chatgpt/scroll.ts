@@ -3,15 +3,17 @@ import { watchWindows } from '../../observers/windows';
 import { boundPage, conversationRoot, problem } from './page';
 import { TurnReader, type NodeOwners } from './turns';
 
-export function waitForLayout(view: Window, ms: number, signal: AbortSignal) {
+export function waitForLayout(view: Window, ms: number, signal: AbortSignal, route?: EventTarget) {
   return new Promise<void>(resolve => {
     const timer = view.setTimeout(finish, ms);
     function finish() {
       view.clearTimeout(timer);
       signal.removeEventListener('abort', finish);
+      route?.removeEventListener('currententrychange', finish);
       resolve();
     }
     signal.addEventListener('abort', finish, { once: true });
+    route?.addEventListener('currententrychange', finish, { once: true });
     if (signal.aborted) finish();
   });
 }
@@ -20,10 +22,13 @@ export function waitForLayout(view: Window, ms: number, signal: AbortSignal) {
 export class ScrollAttempts {
   private recent: { scroller: Element; from: number; to: number }[] = [];
 
-  allow(scroller: Element, to: number) {
+  allow(scroller: Element, to: number, correction = false) {
     const from = scroller.scrollTop;
-    if (Math.abs(to - from) < Math.max(32, scroller.clientHeight / 2)) return true;
-    const tolerance = Math.max(4, Math.min(64, scroller.clientHeight / 8));
+    const distance = Math.abs(to - from);
+    // Small seeks can legitimately retrigger a paginator. After landing, even
+    // small repeated corrections from the same offset produce visible shaking.
+    if (!correction && distance < Math.max(32, scroller.clientHeight / 2)) return true;
+    const tolerance = Math.min(distance / 4, Math.max(4, Math.min(64, scroller.clientHeight / 8)));
     const fromHere = this.recent.filter(move => move.scroller === scroller && Math.abs(move.from - from) <= tolerance &&
       Math.sign(move.to - move.from) === Math.sign(to - from));
     if (fromHere.length >= 2 || fromHere.some(move => Math.abs(move.to - to) <= tolerance)) return false;
@@ -66,9 +71,8 @@ export function alignMessage(doc: Document, element: Element, scroller: Element)
   const center = { block: 'center', inline: 'nearest', behavior: 'instant' } as const;
   if (element.getBoundingClientRect().height <= height) { element.scrollIntoView(center); return; }
   // Put the first line of an oversized turn in reading space below the sticky chat header.
-  element.scrollIntoView({ ...center, block: 'start' });
   const offset = element.getBoundingClientRect().top - top - Math.min(96, height / 4);
-  if (offset < -1) scroller.scrollTo({ top: scroller.scrollTop + offset, behavior: 'instant' });
+  if (Math.abs(offset) > 1) scroller.scrollTo({ top: scroller.scrollTop + offset, behavior: 'instant' });
 }
 
 export function readEarlierWindow(doc: Document, id: string, owners: NodeOwners, timestamp: () => number,

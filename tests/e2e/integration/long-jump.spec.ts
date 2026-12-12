@@ -96,16 +96,79 @@ test('recovers an unmounted target in a thousand-turn timeline when the site con
       history.replaceState(history.state, '', address);
     });
   }, rows);
-  for (const n of [1, 1000]) {
+  for (const n of [1, 513, 1000]) {
     const target = page.locator('[data-message-id="m' + (n - 1) + '"]');
     await expect(target).toHaveCount(0);
-    await rail.press(n === 1 ? 'Home' : 'End');
+    await rail.evaluate((el, n) => {
+      el.scrollTop = (n - 1) * parseFloat(getComputedStyle(el).getPropertyValue('--pitch'));
+    }, n);
+    const path = await page.locator('#thread').evaluateHandle(feed => {
+      const stops = [feed.scrollTop];
+      function sample() {
+        if (stops.at(-1) !== feed.scrollTop) stops.push(feed.scrollTop);
+        requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
+      return stops;
+    });
     await rail.getByRole('option', { name: '提问 ' + n + '，继续', exact: true }).click();
     await expect(page.locator('#thread')).toHaveAttribute('data-request', 'm' + (n - 1));
     await expect(target).toBeInViewport({ ratio: 1, timeout: 8000 });
     await expect(page.locator('.tm-rail-status')).toBeEmpty();
+    const stops = await path.jsonValue();
+    console.log('Virtual list scroll offsets', n, stops);
+    expect.soft(stops).toHaveLength(2);
     expect(await page.locator('article').count()).toBeLessThanOrEqual(9);
   }
+});
+
+test('reuses measured offsets for uneven virtual rows without visiting intermediate questions', async ({ page }) => {
+  const id = conversationId();
+  const tops = [0];
+  const rows = Array.from({ length: 120 }, (_, i) => {
+    const height = 120 + (137 * i % 631) + (i === 48 ? 22000 : 0);
+    tops.push(tops.at(-1)! + height);
+    return '<article style="height:' + height + 'px"><div data-message-author-role="user" data-message-id="r' +
+      i + '">继续</div></article>';
+  });
+  await page.route(url(id), route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<!doctype html><style>body{margin:0}#feed{height:400px;overflow:auto;overflow-anchor:none}</style>' +
+    '<main><div id="feed">' + rows.join('') + '</div></main>' }));
+  await page.goto(url(id));
+  const rail = page.getByRole('listbox', { name: '提问导航' });
+  await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', '120');
+  await expect(rail.locator('[aria-current]')).toHaveCount(1);
+  const path = await page.locator('#feed').evaluateHandle((feed, { rows, tops }) => {
+    const offsets = [feed.scrollTop];
+    const spacer = (n: number) => '<div style="height:' + n + 'px"></div>';
+    function render() {
+      const first = Math.max(0, tops.findIndex(t => t > feed.scrollTop) - 2);
+      const end = Math.min(rows.length, first + 6);
+      feed.innerHTML = spacer(tops[first]!) + rows.slice(first, end).join('') + spacer(tops.at(-1)! - tops[end]!);
+    }
+    function sample() {
+      if (offsets.at(-1) !== feed.scrollTop) offsets.push(feed.scrollTop);
+      requestAnimationFrame(sample);
+    }
+    render();
+    requestAnimationFrame(sample);
+    feed.addEventListener('scroll', render);
+    return offsets;
+  }, { rows, tops });
+  for (const n of [92, 17, 106]) {
+    await rail.evaluate((el, n) => {
+      el.scrollTop = n * parseFloat(getComputedStyle(el).getPropertyValue('--pitch'));
+    }, n);
+    const target = page.locator('[data-message-id="r' + n + '"]');
+    await expect(target).toHaveCount(0);
+    await rail.getByRole('option', { name: '提问 ' + (n + 1) + '，继续', exact: true }).click();
+    await expect(target).toBeInViewport({ ratio: 1, timeout: 8000 });
+    await expect.poll(() => target.evaluate(el => el.contains(document.elementFromPoint(100, el.getBoundingClientRect().top + 6)))).toBe(true);
+    await expect(page.locator('.tm-rail-status')).toBeEmpty();
+    await page.waitForTimeout(180);
+  }
+  console.log('Uneven virtual list scroll offsets', await path.jsonValue());
+  expect(await path.jsonValue()).toHaveLength(4);
 });
 
 for (const reverse of [false, true]) {

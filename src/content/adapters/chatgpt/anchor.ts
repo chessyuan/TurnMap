@@ -16,8 +16,10 @@ export function listenForScrollIntent(doc: Document, onInput: (event: Event) => 
 
 /** Keep the verified message at its landing position across asynchronous layout and virtual-list remounts. */
 export function holdLanding(doc: Document, id: string, initial: Landing, signal: AbortSignal, stop: () => void,
-  find: () => Element | undefined, seek: () => Promise<Result<Landing>>, attempts: ScrollAttempts) {
+  find: () => Element | undefined, attempts: ScrollAttempts, seek?: () => Promise<Result<Landing>>) {
   const view = doc.defaultView!;
+  const arrived = view.performance.now();
+  let restored = false;
   let landing = initial;
   let identityOwner: Element;
   let lastScroll: number;
@@ -28,13 +30,22 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
   let seeking = false;
   let recoveries = 0;
   let movement: IntersectionObserver | undefined;
-  const resize = new view.ResizeObserver(schedule);
+  const resize = new view.ResizeObserver(checkBeforePaint);
   const mutations = new view.MutationObserver(records => {
     checkIdentity ||= records.some(r => identityOwner.contains(r.target) ||
       (r.type === 'attributes' && r.target.contains(identityOwner)));
-    schedule();
+    // Compensate for content above the landing in the same render. A later animation
+    // frame would show the old offset for a frame on every streamed paragraph.
+    if (!landing.element.isConnected || records.some(r =>
+      r.target.compareDocumentPosition(landing.element) & Node.DOCUMENT_POSITION_FOLLOWING)) checkBeforePaint();
+    else schedule();
   });
 
+  function checkBeforePaint() {
+    if (signal.aborted || seeking) return;
+    if (frame) view.cancelAnimationFrame(frame);
+    check();
+  }
   function schedule() {
     if (!signal.aborted && !seeking && !frame) frame = view.requestAnimationFrame(check);
   }
@@ -95,16 +106,19 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
         const scrollOnly = exact === element && sameExtent && Math.abs(drift + scrollDelta) <= 1;
         if (scrollOnly) {
           // A single host render can restore an offset from several measurements ago.
-          // Consume only a measured offset. Independent scrolling still takes ownership.
           const now = view.performance.now();
           const index = previousLayouts.findIndex(layout => now - layout.at <= restoreWindowMs && Math.abs(lastScroll - layout.scroll) <= 1);
-          if (index < 0) { stop(); return; }
-          previousLayouts.splice(index, 1);
+          if (index >= 0) previousLayouts.splice(index, 1);
+          // A superseded native route can still finish a queued scroll. Only
+          // undo a single early loss, never compete with the site's scrolling.
+          else if (!seek && !restored && now - arrived <= restoreWindowMs && !visibleBounds(doc, exact)) {
+            restored = true;
+          } else { stop(); return; }
         } else {
           rememberOffset(previousScroll);
         }
         const destination = scroller.scrollTop + drift;
-        if (!attempts.allow(scroller, destination)) { stop(); return; }
+        if (!attempts.allow(scroller, destination, true)) { stop(); return; }
         scroller.scrollTo({ top: destination, behavior: 'instant' });
       }
       const correctedTop = exact.getBoundingClientRect().top;
@@ -115,6 +129,9 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
         return;
       }
     }
+    // A native list owns its virtual window. Only compensate a measured shift of
+    // the exact target. Never start a second search when that window disappears.
+    if (!seek) return;
     disconnect();
     if (++recoveries > 2) { stop(); return; }
     seeking = true;
@@ -127,7 +144,7 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
   }
   listenForScrollIntent(doc, event => { if (event.isTrusted) stop(); }, signal);
   doc.addEventListener('scroll', event => {
-    if (event.target === landing.scroller || event.target === doc) schedule();
+    if (event.target === landing.scroller || event.target === doc) checkBeforePaint();
   }, { capture: true, passive: true, signal });
   view.addEventListener('pagehide', stop, { signal });
   view.addEventListener('popstate', checkRoute, { signal });

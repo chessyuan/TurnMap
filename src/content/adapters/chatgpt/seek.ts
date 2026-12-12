@@ -3,6 +3,24 @@ import { scrollContainer } from './scroll';
 import { messageBox } from './turns';
 
 interface Anchor { rank: number; offset: number; stride: number }
+interface Row { rank: number; element: Element; rect: DOMRect }
+
+// Reuse the rectangles already read for the reading marker. Keep only numbers for
+// the current conversation and layout, never DOM references to recycled rows.
+const measurements = new WeakMap<Element, {
+  id: string; width: number; height: number; extent: number; positions: Map<string, number>;
+}>();
+
+export function measuredPositions(scroller: Element, id: string) {
+  const { clientWidth: width, clientHeight: height, scrollHeight: extent } = scroller;
+  const prior = measurements.get(scroller);
+  if (prior && prior.id === id && prior.width === width && prior.height === height && prior.extent === extent) {
+    return prior.positions;
+  }
+  const positions = new Map<string, number>();
+  measurements.set(scroller, { id, width, height, extent, positions });
+  return positions;
+}
 
 function measure(previous: Anchor | undefined, rank: number, offset: number): Anchor {
   const stride = !previous ? 0 : rank === previous.rank ? previous.stride :
@@ -20,19 +38,30 @@ function mountedNeighbors(root: Element, ranks: ReadonlyMap<string, number>, tar
   // Style and geometry reads are considerably more expensive than comparing indexed ranks.
   markers.sort((a, b) => Math.abs(a.rank - target) - Math.abs(b.rank - target));
   const visible = new Visibility();
-  const neighbors = new Map<boolean, { rank: number; element: Element; rect: DOMRect }>();
+  const neighbors: Row[] = [];
   for (const { rank, node } of markers) {
-    const older = rank < target;
-    if (neighbors.has(older)) continue;
+    if (neighbors.some(row => row.rank === rank)) continue;
     const tagged = node.closest('[data-conversation-id]')?.getAttribute('data-conversation-id') ??
       node.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute('data-chatgpt-conversation-selection-target');
     if ((tagged && tagged !== conversationId) || !visible.allows(node)) continue;
     const element = messageBox(node, visible);
     const rect = element.getBoundingClientRect();
-    if (rect.height) neighbors.set(older, { rank, element, rect });
-    if (neighbors.size === 2) break;
+    if (rect.height) neighbors.push({ rank, element, rect });
+    if (neighbors.length === 3) break;
   }
-  return [...neighbors.values()];
+  return neighbors;
+}
+
+// A uniform virtual window gives an absolute destination even in a partial directory.
+// Ranks may include answers which are absent from the DOM. Use the measured rank gaps.
+function project(rows: Row[], target: number, doc: Document, scroller: Element) {
+  const [a, b, c] = rows;
+  if (!a || !b || !c || b.rank - a.rank !== c.rank - b.rank ||
+      (target - a.rank) % (b.rank - a.rank) !== 0) return;
+  const gap = b.rect.top - a.rect.top;
+  if (gap / (b.rank - a.rank) <= 0 || Math.abs(c.rect.top - b.rect.top - gap) > 0.5 ||
+      scrollContainer(doc, b.element) !== scroller || scrollContainer(doc, c.element) !== scroller) return;
+  return a.rect.top + gap * (target - a.rank) / (b.rank - a.rank);
 }
 
 /** Refine the estimated offset with measured rows on either side of the requested ID. */
@@ -44,8 +73,10 @@ export class IndexedScroll {
   private before: Anchor | undefined;
   private after: Anchor | undefined;
   private lastEdgeRank: number | undefined;
+  private usedMeasurement = false;
+  private awaitingRank: number | undefined;
 
-  constructor(order: readonly string[], messageId: string) {
+  constructor(order: readonly string[], private readonly messageId: string) {
     this.ranks = new Map(order.map((id, i) => [id, i]));
     this.target = this.ranks.get(messageId) ?? -1;
   }
@@ -61,13 +92,30 @@ export class IndexedScroll {
       this.scroller = scroller;
       this.extent = extent;
       this.before = this.after = undefined;
+      this.awaitingRank = undefined;
     }
     const view = doc.defaultView!;
     const reverse = view.getComputedStyle(scroller).flexDirection === 'column-reverse';
     const origin = reverse ? -extent : 0;
     const current = scroller.scrollTop - origin;
-    const top = scroller === doc.scrollingElement ? 0 : scroller.getBoundingClientRect().top;
+    const top = scroller === doc.scrollingElement ? 0 : scroller.getBoundingClientRect().top + scroller.clientTop;
     const height = scroller.clientHeight;
+    // Account for the page's reading line and leave space for a sticky header.
+    const inset = Math.min(96, height / 4) - 4;
+    // Wait for fresh ranks, not fresh nodes. Some lists recycle their entire window.
+    if (this.awaitingRank === anchors[0]!.rank) return;
+    this.awaitingRank = undefined;
+    if (!this.usedMeasurement) {
+      this.usedMeasurement = true;
+      const measured = measuredPositions(scroller, conversationId).get(this.messageId);
+      if (measured !== undefined) {
+        const offset = Math.max(0, Math.min(extent, measured - origin - inset));
+        if (Math.abs(offset - current) >= 1) {
+          this.awaitingRank = anchors[0]!.rank;
+          return { scroller, top: origin + offset };
+        }
+      }
+    }
     for (const { rank, rect } of anchors) {
       // The target is beyond this row. Its near edge can be many screens from the row's midpoint.
       const edge = rank < this.target ? rect.bottom : rect.top;
@@ -76,6 +124,18 @@ export class IndexedScroll {
       if (rank > this.target && (!this.after || rank <= this.after.rank)) this.after = measure(this.after, rank, offset);
     }
     const lower = this.before, upper = this.after;
+    const projected = project(anchors, this.target, doc, scroller);
+    if (projected !== undefined) {
+      const destination = current + projected - top - inset;
+      // Do not extrapolate outside the document or past a measured opposite boundary.
+      if (destination >= (lower?.offset ?? -height) && destination <= (upper?.offset ?? extent + height)) {
+        const offset = Math.max(0, Math.min(extent, destination));
+        if (Math.abs(offset - current) >= 1) {
+          this.awaitingRank = anchors[0]!.rank;
+          return { scroller, top: origin + offset };
+        }
+      }
+    }
     let offset: number;
     if (lower && upper) {
       const fraction = (this.target - lower.rank) / (upper.rank - lower.rank);

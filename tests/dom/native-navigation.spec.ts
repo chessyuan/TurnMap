@@ -182,6 +182,52 @@ for (const [existing, action] of submittedCases) test('checks the offscreen prom
   expect(new URL(page.url()).searchParams.has('messageId')).toBe(false);
 });
 
+test('holds the first native landing while earlier content grows and the exact duplicate is replaced', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const feed = page.locator('#feed');
+  const trace = await feed.evaluateHandle(el => {
+    const state = { requests: 0, missing: 0, maxDrift: 0, frames: 0, changes: 0 };
+    const target = () => el.querySelector<HTMLElement>('[data-chatgpt-search-message-ids="q23"]')!;
+    const earlier = el.querySelector('section')!;
+    let landed = false;
+    function sample() {
+      if (landed) {
+        const box = target().getBoundingClientRect();
+        state.maxDrift = Math.max(state.maxDrift, Math.abs(box.top - 68));
+        if (!target().contains(document.elementFromPoint(box.left + box.width / 2, box.top + 8))) state.missing++;
+        state.frames++;
+      }
+      requestAnimationFrame(sample);
+    }
+    requestAnimationFrame(sample);
+    window.addEventListener('popstate', () => {
+      const address = new URL(location.href);
+      if (address.searchParams.get('messageId') !== 'q23') return;
+      state.requests++;
+      el.scrollTop += target().getBoundingClientRect().top - 68;
+      address.searchParams.delete('messageId');
+      history.replaceState(history.state, '', address);
+      landed = true;
+      function grow() {
+        earlier.style.height = (240 + ++state.changes * 750) + 'px';
+        if (state.changes === 3) target().replaceWith(target().cloneNode(true));
+        if (state.changes < 8) setTimeout(grow, 55);
+      }
+      setTimeout(grow, 24);
+    });
+    return state;
+  });
+  await last.click();
+  await expect.poll(async () => (await trace.jsonValue()).changes).toBe(8);
+  await page.waitForTimeout(150);
+  const result = await trace.jsonValue();
+  console.log('Native landing after unassisted layout shifts', result);
+  expect(result.frames).toBeGreaterThan(5);
+  expect(result).toMatchObject({ requests: 1, missing: 0 });
+  expect(result.maxDrift).toBeLessThanOrEqual(2);
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+});
+
 test('stops correcting a legacy viewport when the host repeatedly restores a different passage', async ({ page }) => {
   const last = await openTimeline(page, false);
   const stats = await watchScroll(page);
@@ -253,6 +299,34 @@ test('waits for the chosen duplicate to mount, preserves the draft and hands scr
   expect(await feed.evaluate(el => el.scrollTop)).toBe(manual);
 });
 
+test('does not fight repeated small host corrections around a mounted target', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const trace = await page.locator('#feed').evaluateHandle(feed => {
+    const state = { nudges: 0, moves: 0 };
+    const earlier = feed.querySelector('section')!;
+    const target = feed.querySelector('[data-chatgpt-search-message-ids="q23"]')!;
+    window.addEventListener('popstate', () => {
+      const url = new URL(location.href);
+      if (url.searchParams.get('messageId') !== 'q23') return;
+      target.scrollIntoView({ block: 'center' });
+      url.searchParams.delete('messageId');
+      history.replaceState(history.state, '', url);
+      const landed = feed.scrollTop;
+      const timer = setInterval(() => {
+        if (feed.scrollTop > landed - 10) state.moves++;
+        earlier.style.height = ++state.nudges % 2 ? '243px' : '240px';
+        feed.scrollTop = landed - 56;
+        if (state.nudges === 10) clearInterval(timer);
+      }, 80);
+    });
+    return state;
+  });
+  await last.click();
+  await expect.poll(async () => (await trace.jsonValue()).nudges).toBe(10);
+  expect((await trace.jsonValue()).moves).toBeLessThanOrEqual(2);
+  await expect(page.locator('[data-chatgpt-search-message-ids="q23"]')).toBeInViewport({ ratio: 1 });
+});
+
 test('a new selection withdraws the previous route and a real wheel cancels the remaining request', async ({ page }) => {
   const last = await openTimeline(page, true);
   const feed = page.locator('#feed');
@@ -266,6 +340,42 @@ test('a new selection withdraws the previous route and a real wheel cancels the 
   await expect(page).toHaveURL(/\?keep=1#kept$/u);
   await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBeGreaterThan(150);
   await expect(page.locator('.tm-rail-status')).toBeEmpty();
+});
+
+test('a late scroll from the superseded request cannot displace the last click', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const trace = await page.locator('#feed').evaluateHandle(feed => {
+    const state = { requests: [] as string[], lost: 0, finished: false };
+    let previous: HTMLElement | undefined;
+    window.addEventListener('popstate', () => {
+      const address = new URL(location.href);
+      const key = address.searchParams.get('messageId');
+      if (!key) return;
+      state.requests.push(key);
+      const target = feed.querySelector<HTMLElement>('[data-chatgpt-search-message-ids="' + key + '"]')!;
+      if (!previous) { previous = target; return; }
+      target.scrollIntoView({ block: 'center' });
+      address.searchParams.delete('messageId');
+      history.replaceState(history.state, '', address);
+      function sample() {
+        const box = target.getBoundingClientRect();
+        if (!target.contains(document.elementFromPoint(box.left + box.width / 2, box.top + 8))) state.lost++;
+        if (!state.finished) requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
+      setTimeout(() => {
+        previous!.scrollIntoView({ block: 'start' });
+        setTimeout(() => { state.finished = true; }, 250);
+      }, 360);
+    });
+    return state;
+  });
+  await last.click();
+  await expect(page).toHaveURL(/messageId=q23/u);
+  await page.getByRole('option', { name: '提问 12，继续', exact: true }).click();
+  await expect.poll(async () => (await trace.jsonValue()).finished).toBe(true);
+  expect(await trace.jsonValue()).toEqual({ requests: ['q23', 'q11'], lost: 0, finished: true });
+  await expect(page.locator('[data-chatgpt-search-message-ids="q11"]')).toBeInViewport({ ratio: 1 });
 });
 
 test('exposes the exact native permalink and leaves a modified click to the browser', async ({ page }) => {
@@ -335,17 +445,27 @@ for (const action of ['ignored', 'consumed without scrolling', 'covered by a fix
   test('recovers the exact offscreen prompt when the native jump is ' + action, async ({ page }) => {
     const last = await openTimeline(page, true);
     const target = page.locator('[data-chatgpt-search-message-ids="q23"]');
-    await target.evaluate((box, action) => {
+    const path = await target.evaluateHandle((box, action) => {
       document.body.insertAdjacentHTML('beforeend', '<header style="position:fixed;inset:0 0 auto;height:60px;background:white"></header>');
+      const feed = document.getElementById('feed')!;
+      const positions = [feed.scrollTop];
+      function sample() {
+        if (positions.at(-1) !== feed.scrollTop) positions.push(feed.scrollTop);
+        requestAnimationFrame(sample);
+      }
+      requestAnimationFrame(sample);
       window.addEventListener('popstate', () => {
         const url = new URL(location.href);
         if (url.searchParams.get('messageId') !== 'q23') return;
         document.body.dataset.count = String(Number(document.body.dataset.count ?? 0) + 1);
         if (action === 'ignored') return;
-        if (action === 'covered by a fixed header') box.scrollIntoView({ block: 'start' });
-        url.searchParams.delete('messageId');
-        history.replaceState(history.state, '', url);
+        setTimeout(() => {
+          if (action === 'covered by a fixed header') box.scrollIntoView({ block: 'start' });
+          url.searchParams.delete('messageId');
+          history.replaceState(history.state, '', url);
+        }, 135);
       });
+      return positions;
     }, action);
     await last.click();
     await expect.poll(() => target.evaluate(el => {
@@ -355,6 +475,7 @@ for (const action of ['ignored', 'consumed without scrolling', 'covered by a fix
     await expect(page).toHaveURL(/\?keep=1#kept$/u);
     await expect(page.locator('body')).toHaveAttribute('data-count', '1');
     await expect(page.locator('.tm-rail-status')).toBeEmpty();
+    expect(await path.jsonValue()).toHaveLength(2);
   });
 }
 

@@ -275,13 +275,14 @@ for (const { indexed, batches, number } of [
   const feed = page.locator('#feed');
   const trace = await feed.evaluateHandle((el, rows) => {
     const layer = el.firstElementChild!;
-    const state = { minimum: Infinity, requests: [] as string[] };
+    const state = { minimum: Infinity, requests: [] as string[], positions: [] as number[] };
     const spacer = (n: number) => '<div style="height:' + n * 280 + 'px"></div>';
     el.setAttribute('style', 'overflow-anchor:none');
     function render() {
       const first = Math.max(0, Math.floor(el.scrollTop / 280) - 1);
       const end = Math.min(first + 5, rows.length);
       state.minimum = Math.min(state.minimum, el.scrollTop);
+      if (state.positions.at(-1) !== el.scrollTop) state.positions.push(el.scrollTop);
       layer.innerHTML = spacer(first) + rows.slice(first, end).join('') + spacer(rows.length - end);
     }
     layer.innerHTML = spacer(rows.length);
@@ -297,11 +298,14 @@ for (const { indexed, batches, number } of [
     return state;
   }, Array.from({ length: 1000 }, (_, i) => row(i + 1)));
   await rail.press('Home');
-  await rail.getByRole('option', { name: '提问 1，继续 ' + number }).click();
+  const first = rail.getByRole('option', { name: '提问 1，继续 ' + number });
+  await expect(first).toBeInViewport();
+  await first.click({ timeout: 5000 });
   const target = feed.locator('[data-chatgpt-search-message-ids="q' + number + '"]');
   await expect(target).toBeInViewport({ ratio: 1, timeout: 7000 });
   await expect(page.locator('.tm-rail-status')).toBeEmpty();
-  const { minimum, requests } = await trace.jsonValue();
+  const { minimum, requests, positions } = await trace.jsonValue();
+  expect(positions).toHaveLength(2);
   expect(minimum).toBeGreaterThan((number - 10) * 280);
   expect(requests).toEqual(['q' + number]);
   expect(calls).toHaveLength(batches);
@@ -402,7 +406,9 @@ test('paginates 1200 long rounds with three mounted and opens twelve distant pro
       await rail.evaluate((el, n) => {
         el.scrollTop = (n - 1) * parseFloat(getComputedStyle(el).getPropertyValue('--pitch'));
       }, number);
-      await rail.getByRole('option', { name: '提问 ' + number + '，继续 ' + number, exact: true }).click();
+      const tick = rail.getByRole('option', { name: '提问 ' + number + '，继续 ' + number, exact: true });
+      await expect(tick).toBeInViewport();
+      await tick.click({ timeout: 5000 });
       await expect(target).toBeInViewport({ ratio: 1 });
       await expect(page).toHaveURL(address);
     }

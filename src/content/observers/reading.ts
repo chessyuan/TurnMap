@@ -1,6 +1,7 @@
 import type { MessageRef, Result } from '../../shared';
 import { boundPage, problem } from '../adapters/chatgpt/page';
 import { scrollContainer, visibleBounds } from '../adapters/chatgpt/scroll';
+import { measuredPositions } from '../adapters/chatgpt/seek';
 import { TurnReader, type NodeOwners, type RenderedMessage } from '../adapters/chatgpt/turns';
 import { Visibility } from '../extraction/visible';
 import { resultStream } from './stream';
@@ -15,13 +16,17 @@ function readingAtViewport(doc: Document, id: string, rows: readonly RenderedMes
   const viewport = documentScroll ? { top: 0, bottom: view.innerHeight } : visibleBounds(doc, container);
   if (!viewport) return null;
   const { top, bottom } = viewport;
+  const positions = measuredPositions(container, id);
+  const origin = container.scrollTop - (documentScroll ? 0 : container.getBoundingClientRect().top + container.clientTop);
   const line = top + (bottom - top) / 4;
   let active: RenderedMessage | undefined;
   let distance = Infinity;
   for (const row of rows) {
     if (!row.element.isConnected) continue;
     const rect = row.element.getBoundingClientRect();
-    if (!rect.width || !rect.height || rect.bottom <= top || rect.top >= bottom) continue;
+    if (!rect.width || !rect.height) continue;
+    positions.set(row.message.messageId, origin + rect.top);
+    if (rect.bottom <= top || rect.top >= bottom) continue;
     const clipped = visibleBounds(doc, row.element);
     if (!clipped) continue;
     const delta = Math.max(clipped.top - line, line - clipped.bottom, 0);
