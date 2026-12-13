@@ -29,6 +29,8 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
   };
   activeJumps.set(doc, stop);
   signal?.addEventListener('abort', stop, { once: true, signal: life.signal });
+  doc.defaultView!.addEventListener('pagehide', stop, { signal: life.signal });
+  doc.addEventListener('visibilitychange', () => { if (doc.hidden) stop(); }, { signal: life.signal });
   const reader = new TurnReader(target.conversationId, owners);
   const href = nativeMessageLink(doc, target);
   const deadline = Date.now() + 15_000;
@@ -38,8 +40,8 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
     stop();
     return native;
   }
-  const seek = (recovering = false) => seekMessage(doc, target, reader, life.signal, readOrder, recovering, attempts,
-    recovering ? Date.now() + 15_000 : deadline, !!href);
+  const seek = (recoverUntil?: number) => seekMessage(doc, target, reader, life.signal, readOrder, recoverUntil !== undefined,
+    attempts, recoverUntil ?? deadline, !!href);
   const first = native?.ok ? native : await seek();
   if (!first.ok) { stop(); return first; }
   if (life.signal.aborted) return { ok: false, error: problem('ABORTED') };
@@ -47,8 +49,7 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
     const root = conversationRoot(doc);
     return root ? reader.find(root, target.messageId, target.headingId) : undefined;
   };
-  holdLanding(doc, target.conversationId, first.value, life.signal, stop, find, attempts,
-    href ? undefined : () => seek(true));
+  holdLanding(doc, target.conversationId, first.value, life.signal, stop, find, attempts, href ? undefined : seek);
   if (native?.ok) {
     // Start protecting the first verified frame immediately. A long answer can
     // expand between this frame and the second identity/visibility check.

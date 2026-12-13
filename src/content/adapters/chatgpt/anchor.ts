@@ -5,20 +5,26 @@ import { type ScrollAttempts, scrollContainer, visibleBounds } from './scroll';
 export interface Landing { element: Element; scroller: Element; top: number }
 
 const restoreWindowMs = 1500;
+const legacyHydrationMs = 4000;
 
 export function listenForScrollIntent(doc: Document, onInput: (event: Event) => void, signal: AbortSignal) {
   const options = { capture: true, passive: true, signal };
-  for (const type of ['wheel', 'touchmove', 'pointerdown']) doc.addEventListener(type, onInput, options);
+  for (const type of ['wheel', 'touchstart', 'touchmove', 'pointerdown']) doc.addEventListener(type, onInput, options);
   doc.addEventListener('keydown', event => {
-    if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' ', 'Escape', 'Tab'].includes(event.key)) onInput(event);
+    if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' ', 'Escape', 'Tab', 'F3'].includes(event.key) ||
+        (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f') onInput(event);
   }, options);
 }
 
 /** Keep the verified message at its landing position across asynchronous layout and virtual-list remounts. */
 export function holdLanding(doc: Document, id: string, initial: Landing, signal: AbortSignal, stop: () => void,
-  find: () => Element | undefined, attempts: ScrollAttempts, seek?: () => Promise<Result<Landing>>) {
+  find: () => Element | undefined, attempts: ScrollAttempts, seek?: (deadline: number) => Promise<Result<Landing>>) {
   const view = doc.defaultView!;
   const arrived = view.performance.now();
+  // A remount must not renew the hold. Only the older, non-native layout needs
+  // extra time for its initial placeholder and CSS measurements to settle.
+  const duration = seek ? legacyHydrationMs : restoreWindowMs;
+  const expires = Date.now() + duration;
   let restored = false;
   let landing = initial;
   let identityOwner: Element;
@@ -80,7 +86,7 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
     schedule();
   }
   function checkRoute() {
-    if (!boundPage(doc, id, signal).ok) stop();
+    if (view.performance.now() - arrived >= duration || !boundPage(doc, id, signal).ok) stop();
   }
   function check() {
     frame = 0;
@@ -111,7 +117,7 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
           if (index >= 0) previousLayouts.splice(index, 1);
           // A superseded native route can still finish a queued scroll. Only
           // undo a single early loss, never compete with the site's scrolling.
-          else if (!seek && !restored && now - arrived <= restoreWindowMs && !visibleBounds(doc, exact)) {
+          else if (!seek && !restored && !visibleBounds(doc, exact)) {
             restored = true;
           } else { stop(); return; }
         } else {
@@ -136,7 +142,7 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
     if (++recoveries > 2) { stop(); return; }
     seeking = true;
     // Use the same exact-ID/shell/index path even if the host recycled the selected DOM node.
-    void seek().then(result => {
+    void seek(expires).then(result => {
       if (signal.aborted) return;
       if (result.ok) watch(result.value);
       else stop();
@@ -146,10 +152,9 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
   doc.addEventListener('scroll', event => {
     if (event.target === landing.scroller || event.target === doc) checkBeforePaint();
   }, { capture: true, passive: true, signal });
-  view.addEventListener('pagehide', stop, { signal });
-  view.addEventListener('popstate', checkRoute, { signal });
+  view.addEventListener('popstate', stop, { signal });
   (view as Window & { navigation?: EventTarget }).navigation?.addEventListener('currententrychange', checkRoute, { signal });
-  const deadline = view.setTimeout(stop, 15_000);
+  const deadline = view.setTimeout(stop, duration);
   signal.addEventListener('abort', () => { view.clearTimeout(deadline); disconnect(); }, { once: true });
   watch(initial);
 }

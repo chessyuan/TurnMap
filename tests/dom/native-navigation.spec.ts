@@ -299,6 +299,110 @@ test('waits for the chosen duplicate to mount, preserves the draft and hands scr
   expect(await feed.evaluate(el => el.scrollTop)).toBe(manual);
 });
 
+test('does not replay a consumed message after the reader moves on and the virtual list reconnects', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const feed = page.locator('#feed');
+  const entries = await feed.evaluate(el => {
+    const target = el.querySelector('[data-chatgpt-search-message-ids="q23"]')!;
+    const passage = el.querySelector<HTMLElement>('[data-turn-key="q23"] section')!;
+    passage.style.height = '6000px';
+    passage.id = 'passage';
+    history.replaceState({ key: 'start', idx: 3, usr: { draft: '未发送' } }, '');
+    let cached = history.state;
+    const render = () => {
+      if (cached.usr.chatGptSearchNavigation?.messageId === 'q23') target.scrollIntoView({ block: 'start' });
+    };
+    window.addEventListener('popstate', () => {
+      const address = new URL(location.href);
+      const messageId = address.searchParams.get('messageId');
+      if (messageId === 'q23') {
+        const token = { key: history.state.key, messageId };
+        target.scrollIntoView({ block: 'start' });
+        address.searchParams.delete('messageId');
+        history.replaceState({ ...history.state, key: 'next', usr: { ...history.state.usr,
+          other: 12, chatGptSearchNavigation: token } }, '', address);
+      }
+      // The router retains its own copy of the location between navigations.
+      cached = history.state;
+    });
+    window.addEventListener('reconnect', render);
+    return history.length;
+  });
+  await last.click();
+  await expect(page.locator('[data-chatgpt-search-message-ids="q23"]')).toBeInViewport();
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  await page.mouse.move(230, 210);
+  await page.mouse.wheel(0, 1900);
+  const top = () => page.locator('#passage').evaluate(el => el.getBoundingClientRect().top);
+  await expect.poll(top).toBeLessThan(-1500);
+  const reading = await top();
+  await page.evaluate(() => { window.dispatchEvent(new Event('reconnect')); });
+  await page.waitForTimeout(150);
+  expect(await top()).toBe(reading);
+  expect(await page.evaluate(() => ({ state: history.state, length: history.length, query: location.search, hash: location.hash })))
+    .toEqual({ state: { key: 'next', idx: 3, usr: { draft: '未发送', other: 12 } }, length: entries, query: '?keep=1', hash: '#kept' });
+
+  // Starting and cancelling a second jump must not put the consumed token back.
+  await page.getByRole('option', { name: '提问 23，继续', exact: true }).click();
+  await expect(page).toHaveURL(/messageId=q22/);
+  await page.keyboard.press('Escape');
+  await expect(page).toHaveURL(/\?keep=1#kept$/);
+  await page.evaluate(() => { window.dispatchEvent(new Event('reconnect')); });
+  expect(await top()).toBe(reading);
+  expect(await page.evaluate(() => history.state.usr)).toEqual({ draft: '未发送', other: 12 });
+});
+
+test('leaves an unrelated navigation for the same message intact', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  await page.evaluate(() => {
+    history.replaceState({ key: 'original' }, '');
+    window.addEventListener('popstate', () => {
+      const address = new URL(location.href);
+      if (address.searchParams.get('messageId') !== 'q23') return;
+      document.querySelector('[data-chatgpt-search-message-ids="q23"]')!.scrollIntoView();
+      address.searchParams.delete('messageId');
+      history.replaceState({ key: 'independent', usr: { chatGptSearchNavigation: { key: 'other', messageId: 'q23' } } }, '', address);
+    });
+  });
+  await last.click();
+  await expect(page.locator('[data-chatgpt-search-message-ids="q23"]')).toBeInViewport();
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  await page.waitForTimeout(150);
+  expect(await page.evaluate(() => history.state.usr.chatGptSearchNavigation)).toEqual({ key: 'other', messageId: 'q23' });
+});
+
+test('does not chase the old question after a settled virtual window is recycled', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const feed = page.locator('#feed');
+  await feed.evaluate(el => {
+    const passage = el.querySelector<HTMLElement>('[data-turn-key="q23"] section')!;
+    passage.style.height = '6000px';
+    passage.id = 'passage';
+    window.addEventListener('popstate', () => {
+      const address = new URL(location.href);
+      if (address.searchParams.get('messageId') !== 'q23') return;
+      el.querySelector('[data-chatgpt-search-message-ids="q23"]')!.scrollIntoView();
+      address.searchParams.delete('messageId');
+      history.replaceState(history.state, '', address);
+    });
+  });
+  await last.click();
+  await expect(page.locator('[data-chatgpt-search-message-ids="q23"]')).toBeInViewport();
+  await page.waitForTimeout(2350);
+  const top = () => page.locator('#passage').evaluate(el => el.getBoundingClientRect().top);
+  const reading = await top();
+  await feed.evaluate(el => {
+    // The visible passage does not move. Only the virtual prompt nodes above it are reassigned.
+    const question = el.querySelector('[data-chatgpt-search-message-ids="q23"]')!;
+    const copy = question.cloneNode(true);
+    question.setAttribute('data-chatgpt-search-message-ids', 'new-id');
+    el.querySelector('[data-chatgpt-search-message-ids="q3"]')!.replaceWith(copy);
+  });
+  await page.waitForTimeout(250);
+  expect(await top()).toBe(reading);
+  expect(await page.evaluate(() => document.elementFromPoint(230, 210)?.id)).toBe('passage');
+});
+
 test('does not fight repeated small host corrections around a mounted target', async ({ page }) => {
   const last = await openTimeline(page, true);
   const trace = await page.locator('#feed').evaluateHandle(feed => {

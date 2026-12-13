@@ -218,6 +218,60 @@ test('silently joins a detached new question without collapsing the expanded rai
   expect(reads).toEqual([null, '9']);
 });
 
+test('a silent refresh adds a question without shifting the line being read after navigation', async ({ page }) => {
+  const { rail, id } = await longPage(page, 12);
+  const first = rail.getByRole('option').first();
+  await expect(first).toHaveAttribute('aria-setsize', '12');
+  const feed = page.locator('#feed');
+  await feed.evaluate(el => {
+    const question = el.querySelector<HTMLElement>('[data-chatgpt-search-message-ids="q12"]')!;
+    const article = question.parentElement!;
+    article.style.height = 'auto';
+    for (let i = 0; i < 150; i++) {
+      const line = document.createElement('div');
+      line.style.height = '40px';
+      line.textContent = '正文第 ' + i + ' 行';
+      article.append(line);
+    }
+    window.addEventListener('popstate', () => {
+      const url = new URL(location.href);
+      if (url.searchParams.get('messageId') !== 'q12') return;
+      question.scrollIntoView();
+      url.searchParams.delete('messageId');
+      history.replaceState(history.state, '', url);
+    });
+  });
+  await rail.getByRole('option', { name: /继续 12$/ }).click();
+  await expect(feed.locator('[data-chatgpt-search-message-ids="q12"]')).toBeInViewport();
+  await page.mouse.move(190, 200);
+  await page.mouse.wheel(0, 1800);
+  await expect.poll(() => feed.evaluate(el => el.scrollTop)).toBeGreaterThan(2000);
+  await page.route('https://chatgpt.com/backend-api/conversations/' + id + '**', r => r.fulfill({
+    json: { conversation_id: id, current_node: 'q13', owner: { id: 'owner-1' },
+      messages: [message(12, 'user'), message(12, 'assistant'), message(13, 'user')],
+      page_info: { has_previous_page: true, start_cursor: '12' } },
+  }));
+  const reading = await feed.evaluateHandle(el => {
+    const line = document.elementFromPoint(190, 200)!;
+    const top = line.getBoundingClientRect().top;
+    const trace = { text: line.textContent, scrolls: 0, shifted: false, done: false };
+    el.addEventListener('scroll', () => { trace.scrolls++; });
+    function frame() {
+      if (trace.done) return;
+      trace.shifted ||= line !== document.elementFromPoint(190, 200) || line.getBoundingClientRect().top !== top;
+      requestAnimationFrame(frame);
+    }
+    frame();
+    window.dispatchEvent(new Event('focus'));
+    return trace;
+  });
+  await expect(first).toHaveAttribute('aria-setsize', '13', { timeout: 6000 });
+  await expect(rail.getByRole('option', { name: /继续 13$/ })).toBeAttached();
+  await page.waitForTimeout(150);
+  expect(await reading.evaluate(s => { s.done = true; return s; }))
+    .toEqual({ text: expect.stringMatching(/^正文第 \d+ 行$/), scrolls: 0, shifted: false, done: true });
+});
+
 test('the silent refresh switch applies to an open chat, while ordinary live capture stays on', async ({ page, context }) => {
   const { rail, id, calls } = await longPage(page, 12);
   const first = rail.getByRole('option').first();

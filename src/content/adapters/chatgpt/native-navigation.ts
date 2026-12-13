@@ -26,9 +26,14 @@ export function nativeMessageLink(doc: Document, target: MessageRef): string | n
   return url.href;
 }
 
-function notifyRouter(view: Window & typeof globalThis, url: URL) {
+interface RouteState {
+  key?: string;
+  idx?: number;
+  usr?: { chatGptSearchNavigation?: { key: string; messageId: string } };
+}
+
+function notifyRouter(view: Window & typeof globalThis, url: URL, state: unknown = view.history.state) {
   // React Router reads the browser location on popstate. Keep this entry, its state, and the open composer.
-  const state: unknown = view.history.state;
   view.history.replaceState(state, '', url);
   view.dispatchEvent(new view.PopStateEvent('popstate', { state }));
 }
@@ -55,6 +60,9 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
   const inputs = new AbortController();
   const active = AbortSignal.any([signal, inputs.signal]);
   listenForScrollIntent(doc, event => { if (event.isTrusted) inputs.abort(); }, active);
+  const origin: RouteState | null = view.history.state;
+  const navigation = (view as Window & { navigation?: EventTarget }).navigation;
+  let consumed: RouteState | null | undefined;
   let sent = false;
   let adjusted = false;
   function landed(element: Element): Result<Landing> {
@@ -65,9 +73,26 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
     if (!sent) return;
     sent = false;
     const clean = new URL(doc.location.href);
-    if (clean.pathname !== url.pathname || clean.searchParams.get('messageId') !== target.messageId) return;
-    clean.searchParams.delete('messageId');
-    try { notifyRouter(view, clean); } catch { /* The document may have navigated away. */ }
+    if (clean.pathname !== url.pathname) return;
+    const pending = clean.searchParams.get('messageId');
+    try {
+      if (pending === target.messageId) {
+        clean.searchParams.delete('messageId');
+        notifyRouter(view, clean);
+        return;
+      }
+      // After consumption the site keeps the request in its router location. A new
+      // virtual list would execute it again, even minutes after the reader moved on.
+      const state: RouteState | null = consumed === undefined ? view.history.state : consumed;
+      const marker = state?.usr?.chatGptSearchNavigation;
+      if (pending !== null || clean.searchParams.has('message') || !state?.usr || !marker ||
+          marker.messageId !== target.messageId || marker.key !== (origin?.key || 'default') ||
+          state.idx !== origin?.idx) return;
+      // Retire it in the isolated world's cached object as well as the history
+      // entry and the mounted router. A cancelled next click can reuse this object.
+      delete state.usr.chatGptSearchNavigation;
+      notifyRouter(view, clean, state);
+    } catch { /* The document may have navigated away. */ }
   }
   active.addEventListener('abort', withdraw, { once: true });
   try {
@@ -89,6 +114,12 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
     }
     if (doc.location.href !== url.href) {
       sent = true;
+      // Read at replaceState time. Once the page has read its new location,
+      // Chromium's isolated world can still see the previous history.state.
+      navigation?.addEventListener('currententrychange', () => {
+        if (!sent || doc.location.pathname !== url.pathname) return;
+        if (!new URL(doc.location.href).searchParams.has('messageId')) consumed = view.history.state;
+      }, { capture: true, signal: active });
       notifyRouter(view, url);
     }
     let progress = Date.now();
@@ -105,7 +136,6 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
       // consume it before the virtual list has found the message. Leave time for one local seek.
       const idle = Date.now() - progress;
       if (pending === null || idle >= 2200) {
-        if (pending === null) sent = false;
         const root = transcript(doc, target.conversationId);
         const element = root && reader.find(root, target.messageId, target.headingId);
         if (pending === null && element && !adjusted) {
@@ -125,7 +155,7 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
         if (element && startsOnScreen(doc, element)) return landed(element);
         if (idle >= (pending === null ? 1200 : element ? 2200 : 5000)) break;
       }
-      await waitForLayout(view, 80, active, (view as Window & { navigation?: EventTarget }).navigation);
+      await waitForLayout(view, 80, active, navigation);
     }
     return { ok: false, error: problem('NOT_RENDERED') };
   } catch {

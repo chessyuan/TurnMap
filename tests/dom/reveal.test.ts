@@ -42,7 +42,7 @@ it('verifies the public body when a display:contents message wrapper has no layo
   await reading.return?.();
 });
 
-it.each(['abort', 'route'] as const)('stops a pending shell reveal on %s before a late remount', async cause => {
+it.each(['abort', 'route', 'hidden', 'pagehide'] as const)('stops a pending shell reveal on %s before a late remount', async cause => {
   const shell = turn('m1','继续');
   shell.dataset.turnKey = 'm1';
   const body = shell.firstElementChild!;
@@ -56,10 +56,33 @@ it.each(['abort', 'route'] as const)('stops a pending shell reveal on %s before 
   const jump = stream.adapter.reveal({ conversationId: 'example', messageId: 'm1' }, ctrl.signal);
   await vi.waitFor(() => expect(started).toHaveBeenCalled());
   if (cause === 'abort') ctrl.abort();
+  else if (cause === 'hidden') {
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+  } else if (cause === 'pagehide') window.dispatchEvent(new Event('pagehide'));
   else history.pushState({}, '', '/c/next');
   shell.append(body);
-  expect(await jump).toMatchObject({ error: { code: cause === 'abort' ? 'ABORTED' : 'CONVERSATION_CHANGED' } });
+  expect(await jump).toMatchObject({ error: { code: cause === 'route' ? 'CONVERSATION_CHANGED' : 'ABORTED' } });
   expect(lateScroll).not.toHaveBeenCalled();
+});
+
+it('does not reopen a legacy placeholder when a long-settled message disappears', async () => {
+  vi.useFakeTimers();
+  const shell = turn('selected', '继续');
+  shell.dataset.turnKey = 'selected';
+  const body = shell.firstElementChild!;
+  thread().append(shell);
+  const stream = observe();
+  await stream.next();
+  vi.spyOn(body, 'getBoundingClientRect').mockReturnValue(new DOMRect(20, 100, 200, 40));
+  const reopen = vi.spyOn(shell, 'scrollIntoView');
+  const jump = stream.adapter.reveal({ conversationId: 'example', messageId: 'selected' }, stream.ctrl.signal);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(await jump).toEqual({ ok: true, value: undefined });
+  await vi.advanceTimersByTimeAsync(4000);
+  body.remove();
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(reopen).not.toHaveBeenCalled();
 });
 
 it('restores the reading position after a recycled shell mounts a different message with identical text', async () => {
