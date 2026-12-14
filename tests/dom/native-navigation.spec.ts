@@ -76,6 +76,86 @@ async function watchScroll(page: Page) {
   });
 }
 
+for (const resumed of [false, true]) test('the router cannot reset a mounted jump to the first turn, resumed=' + resumed, async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const feed = page.locator('#feed');
+  await feed.evaluate(el => {
+    el.scrollTop = 2950;
+    window.addEventListener('popstate', () => {
+      if (!location.search.includes('messageId')) return;
+      el.dataset.request = 'sent';
+      el.scrollTop = 0;
+    });
+  });
+  if (resumed) await page.evaluate(() => {
+    document.dispatchEvent(new Event('freeze'));
+    document.dispatchEvent(new Event('resume'));
+  });
+  const path = await feed.evaluateHandle(el => {
+    const stops = [el.scrollTop];
+    el.addEventListener('scroll', () => stops.push(el.scrollTop));
+    return stops;
+  });
+  await last.click();
+  await page.waitForTimeout(750);
+  const stops = await path.jsonValue();
+  console.info('Resumed route', stops, await page.locator('.tm-rail-status').textContent());
+  expect(Math.min(...stops)).toBe(2950);
+  expect(await feed.getAttribute('data-request')).toBe(resumed ? null : 'sent');
+  await expect(page.locator('[data-chatgpt-search-message-ids="q23"]')).toBeInViewport({ ratio: 1 });
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  await expect(page).toHaveURL(/\?keep=1#kept$/);
+});
+
+test('unrelated scroll events cannot extend a stalled native jump', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  await page.locator('#feed').evaluate(el => {
+    const timer = window.setInterval(() => el.dispatchEvent(new Event('scroll')), 75);
+    window.setTimeout(() => clearInterval(timer), 3500);
+  });
+  await last.click();
+  await expect(page.locator('[data-chatgpt-search-message-ids="q23"]')).toBeInViewport({ ratio: 1, timeout: 1250 });
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  await expect(page).toHaveURL(/\?keep=1#kept$/u);
+});
+
+test('reselects the active timeline when the same chat keeps its old scroll container mounted', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  await page.locator('#feed').evaluate(old => {
+    const live = old.cloneNode(true) as HTMLElement;
+    old.id = 'retired';
+    old.style.display = 'none';
+    old.after(live);
+    live.scrollTop = 3200;
+  });
+  await last.click();
+  await expect(page.locator('#feed [data-chatgpt-search-message-ids="q23"]')).toBeInViewport({ ratio: 1, timeout: 1100 });
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  expect(await page.locator('#retired').evaluate(el => el.scrollTop)).toBe(0);
+});
+
+test('an already present message link is delivered again on an explicit click', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const href = await last.getAttribute('href');
+  await page.locator('#feed').evaluate((el, href) => {
+    const question = el.querySelector('[data-chatgpt-search-message-ids="q23"]')!;
+    const slot = question.parentElement!;
+    question.remove();
+    history.replaceState(history.state, '', href);
+    window.addEventListener('popstate', () => {
+      const url = new URL(location.href);
+      if (url.searchParams.get('messageId') !== 'q23') return;
+      slot.prepend(question);
+      question.scrollIntoView();
+      url.searchParams.delete('messageId');
+      history.replaceState(history.state, '', url);
+    });
+  }, href!);
+  await last.click();
+  await expect(page.locator('[data-chatgpt-search-message-ids="q23"]')).toBeInViewport({ ratio: 1, timeout: 1000 });
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+});
+
 test('uses one native message link and makes no return trips during long-answer hydration', async ({ page }) => {
   const last = await openTimeline(page, true);
   const stats = await watchScroll(page);
@@ -582,6 +662,24 @@ for (const action of ['ignored', 'consumed without scrolling', 'covered by a fix
     expect(await path.jsonValue()).toHaveLength(2);
   });
 }
+
+test('a failed native jump to an unmounted ID does not strand the reader at the first turn', async ({ page }) => {
+  const last = await openTimeline(page, true);
+  const feed = page.locator('#feed');
+  await feed.evaluate(el => {
+    el.firstElementChild!.innerHTML = '<div style="height:10000px"></div>';
+    el.scrollTop = 3950;
+    el.addEventListener('scroll', () => { if (el.scrollTop === 0) el.dataset.jumped = 'true'; });
+    window.addEventListener('popstate', () => {
+      if (location.search.includes('messageId=q23')) el.scrollTop = 0;
+    });
+  });
+  await last.click();
+  await expect(page.getByRole('link', { name: '在新标签页打开这条消息' })).toBeVisible({ timeout: 8500 });
+  expect(await feed.evaluate(el => el.scrollTop)).toBe(3950);
+  expect(await feed.getAttribute('data-jumped')).toBeNull();
+  await expect(page).toHaveURL(/\?keep=1#kept$/u);
+});
 
 test('keeps the exact permalink and avoids blind scrolls or reloads when no usable anchor remains', async ({ page }) => {
   const last = await openTimeline(page, true);

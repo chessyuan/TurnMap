@@ -42,7 +42,7 @@ it('verifies the public body when a display:contents message wrapper has no layo
   await reading.return?.();
 });
 
-it.each(['abort', 'route', 'hidden', 'pagehide'] as const)('stops a pending shell reveal on %s before a late remount', async cause => {
+it.each(['abort', 'route', 'hidden', 'freeze', 'pagehide'] as const)('stops a pending shell reveal on %s before a late remount', async cause => {
   const shell = turn('m1','继续');
   shell.dataset.turnKey = 'm1';
   const body = shell.firstElementChild!;
@@ -59,7 +59,8 @@ it.each(['abort', 'route', 'hidden', 'pagehide'] as const)('stops a pending shel
   else if (cause === 'hidden') {
     vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
     document.dispatchEvent(new Event('visibilitychange'));
-  } else if (cause === 'pagehide') window.dispatchEvent(new Event('pagehide'));
+  } else if (cause === 'freeze') document.dispatchEvent(new Event('freeze'));
+  else if (cause === 'pagehide') window.dispatchEvent(new Event('pagehide'));
   else history.pushState({}, '', '/c/next');
   shell.append(body);
   expect(await jump).toMatchObject({ error: { code: cause === 'route' ? 'CONVERSATION_CHANGED' : 'ABORTED' } });
@@ -107,6 +108,17 @@ it('restores the reading position after a recycled shell mounts a different mess
   await vi.advanceTimersByTimeAsync(16_000);
   expect(await jump).toMatchObject({ error: { code: 'NOT_RENDERED' } });
   expect(feed.scrollTop).toBe(9000);
+});
+
+it('gives up a blocked order read without keeping the full virtual scroll budget busy', async () => {
+  vi.useFakeTimers();
+  const readOrder = vi.fn((_id: string, _signal: AbortSignal) => new Promise<never>(() => {}));
+  const adapter = createChatGPTAdapter(document, readOrder);
+  const done = vi.fn();
+  void adapter.reveal({ conversationId: 'example', messageId: 'elsewhere' }, controller().signal).then(done);
+  await vi.advanceTimersByTimeAsync(2200);
+  expect(done).toHaveBeenCalledWith(expect.objectContaining({ ok: false, error: expect.objectContaining({ code: 'UNAVAILABLE' }) }));
+  expect(readOrder.mock.calls[0]![1].aborted).toBe(true);
 });
 
 it('aborts even if the worker has not replied with the stored order', async () => {

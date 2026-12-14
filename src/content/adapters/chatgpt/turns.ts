@@ -8,7 +8,8 @@ const roleMarker = '[data-turn],[data-chatgpt-search-unit-key],[data-content-sea
 const unit = '[data-testid^="conversation-turn-"],' + roleMarker + ',' + author;
 const publicBody = '.markdown,.whitespace-pre-wrap,[data-message-content],[data-testid="message-content"],[data-response-body],[data-user-message-bubble="true"]';
 const shellAttributes = ['data-turn-id-container', 'data-turn-key', 'data-turn-id'] as const;
-const observedShells = new WeakMap<Element, { id: string; selectors: Map<string, string[]> }>();
+interface ShellHint { selectors: string[]; role: MessageRole; at: number }
+const observedShells = new WeakMap<Element, { id: string; hints: Map<string, ShellHint> }>();
 
 function attributeSelector(attribute: string, value: string, token = false) {
   return '[' + attribute + (token ? '~=' : '=') + '"' + CSS.escape(value) + '"]';
@@ -21,9 +22,9 @@ function messageSelector(id: string) {
 /** Shell keys and window-local turn numbers are scroll hints only. */
 export function findTurnShell(root: Element, target: { conversationId: string; messageId: string }): Element | undefined {
   const prior = observedShells.get(root);
-  const remembered = prior?.id === target.conversationId ? prior.selectors.get(target.messageId) : undefined;
+  const remembered = prior?.id === target.conversationId ? prior.hints.get(target.messageId) : undefined;
   const candidates = [messageSelector(target.messageId), ...shellAttributes.map(attr => attributeSelector(attr, target.messageId)),
-    ...(remembered ?? [])];
+    ...(remembered && Date.now() - remembered.at < 60_000 ? remembered.selectors : [])];
   const visible = new Visibility();
   for (const selector of candidates) {
     const matches = Array.from(root.querySelectorAll(selector)).filter(el => {
@@ -31,7 +32,16 @@ export function findTurnShell(root: Element, target: { conversationId: string; m
         el.closest('[data-chatgpt-conversation-selection-target]')?.getAttribute('data-chatgpt-conversation-selection-target');
       return (!tagged || tagged === target.conversationId) && visible.allows(el);
     });
-    if (matches.length === 1) return matches[0];
+    if (matches.length !== 1) continue;
+    const match = matches[0]!;
+    // A virtualizer can keep a turn key or slot number and replace its question.
+    // A different live ID of the same role invalidates the hint before any scroll.
+    if (remembered && [match, ...match.querySelectorAll(author + ',' + roleMarker)].some(node => {
+      if (roleOf(node) !== remembered.role || !visible.allows(node)) return false;
+      const id = stableId(node, match, false, visible);
+      return id && id !== target.messageId;
+    })) continue;
+    return match;
   }
 }
 
@@ -136,7 +146,7 @@ export class TurnReader {
     const rows = new Map<string, RenderedMessage>();
     let shells = observedShells.get(root);
     if (shells?.id !== this.id) {
-      shells = { id: this.id, selectors: new Map() };
+      shells = { id: this.id, hints: new Map() };
       observedShells.set(root, shells);
     }
     for (const turn of unitsIn(root)) {
@@ -151,7 +161,8 @@ export class TurnReader {
             const key = shell && root.contains(shell) && shell.getAttribute(attr);
             if (key) selectors.push(attributeSelector(attr, key));
           }
-          if (selectors.length) shells.selectors.set(row.message.messageId, selectors);
+          if (selectors.length) shells.hints.set(row.message.messageId, { selectors, role: row.message.role, at: Date.now() });
+          else shells.hints.delete(row.message.messageId);
         }
       }
       for (const row of entries) {

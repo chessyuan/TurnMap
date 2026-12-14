@@ -66,6 +66,49 @@ test('loads successive older pages when prepending history leaves the scroller a
   await expect(page.locator('[data-message-id="p6"]')).toBeInViewport({ timeout: 8_000 });
 });
 
+for (const recycled of [false, true]) test('discards stale positions after a same-height reflow, reused slot=' + recycled, async ({ page }) => {
+  const id = conversationId();
+  const rows = Array.from({ length: 100 }, (_, i) =>
+    '<article data-message-author-role="user" data-message-id="m' + i + '">继续</article>');
+  const initial = rows.map((row, i) => i === 40 && recycled ? '<div data-turn-key="slot">' + row + '</div>' : row);
+  await page.route(url(id), route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<!doctype html><style>body{margin:0}#feed{height:400px;overflow:auto;overflow-anchor:none}' +
+    '#rows{height:10000px}article{height:100px}article.small{height:1px;overflow:hidden}</style>' +
+    '<main><div id="feed"><div id="rows">' +
+    initial.map((row, i) => i < 40 ? row.replace('<article ', '<article class="small" ') : row).join('') +
+    '</div></div></main>' }));
+  await page.goto(url(id));
+  const rail = page.getByRole('listbox', { name: '提问导航' });
+  await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', '100');
+  const feed = page.locator('#feed');
+  await feed.evaluate((el, { rows, recycled }) => {
+    const layer = el.firstElementChild!;
+    function render() {
+      const from = Math.max(0, Math.floor(el.scrollTop / 100) - 1);
+      layer.innerHTML = (recycled ? '<div data-turn-key="slot">' + rows[0] + '</div>' : '') +
+        '<div style="height:' + Math.max(0, from * 100 - (recycled ? 100 : 0)) + 'px"></div>' +
+        rows.slice(from, from + 7).join('');
+    }
+    el.scrollTop = 9100;
+    render();
+    el.addEventListener('scroll', render);
+  }, { rows, recycled });
+  await expect(feed.locator('[data-message-id="m40"]')).toHaveCount(0);
+  await rail.evaluate(el => { el.scrollTop = 40 * parseFloat(getComputedStyle(el).getPropertyValue('--pitch')); });
+  const path = await feed.evaluateHandle(el => {
+    const path = [el.scrollTop];
+    el.addEventListener('scroll', () => { if (path.at(-1) !== el.scrollTop) path.push(el.scrollTop); });
+    return path;
+  });
+  await rail.getByRole('option', { name: '提问 41，继续', exact: true }).click();
+  await page.waitForTimeout(850);
+  const stops = await path.jsonValue();
+  console.info('Reused timeline', recycled, stops);
+  expect(Math.min(...stops)).toBeGreaterThan(3600);
+  await expect(feed.locator('[data-message-id="m40"]')).toBeInViewport({ timeout: 1200 });
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+});
+
 test('recovers an unmounted target in a thousand-turn timeline when the site consumes the link without moving', async ({ page }) => {
   const id = conversationId();
   const rows = Array.from({ length: 1000 }, (_, i) =>

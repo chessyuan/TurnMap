@@ -24,8 +24,10 @@ export function silentRefresh(doc: Document, life: AbortSignal, check: Check) {
   }
   function schedule(delay = 60_000) {
     if (signal.aborted || doc.hidden || view.navigator.onLine === false || request) return;
-    const at = Math.max(earliest, Date.now() + delay);
-    if (due <= at) return;
+    const now = Date.now();
+    const at = Math.max(earliest, now + delay);
+    // A timer left pending across sleep may still have its old remaining delay.
+    if (due >= now && due <= at) return;
     clearTimeout(timer);
     due = at;
     timer = setTimeout(run, at - Date.now());
@@ -65,6 +67,8 @@ export function silentRefresh(doc: Document, life: AbortSignal, check: Check) {
   const soon = () => schedule(1200);
   const resume = () => { if (doc.hidden) cancel(); else soon(); };
   doc.addEventListener('visibilitychange', resume, { signal });
+  doc.addEventListener('freeze', cancel, { signal });
+  doc.addEventListener('resume', resume, { signal });
   view.addEventListener('online', soon, { signal });
   view.addEventListener('offline', cancel, { signal });
   view.addEventListener('focus', soon, { signal });

@@ -1,4 +1,5 @@
 import type { ConversationMetadata, ErrorCode, Result, TurnMapError } from '../../../shared';
+import { Visibility } from '../../extraction/visible';
 
 export function problem(code: ErrorCode): TurnMapError {
   const messages: Partial<Record<ErrorCode, string>> = {
@@ -9,6 +10,7 @@ export function problem(code: ErrorCode): TurnMapError {
     NOT_RENDERED: 'The target message is not visible in the conversation.',
     ORDER_CONFLICT: 'Adjacent message order could not be verified.',
     BUSY: 'An earlier-window request is already running.',
+    UNAVAILABLE: 'The navigation index is unavailable.',
     ABORTED: 'The operation was cancelled.',
   };
   return { code, message: messages[code] ?? code };
@@ -76,7 +78,15 @@ export function conversationRoot(doc: Document): Element | null {
     const key = tagged?.getAttribute('data-conversation-id') || tagged?.getAttribute('data-chatgpt-conversation-selection-target');
     return (!key || key === id) && activePage(element);
   }
+  // The previous screen may remain connected under a CSS-hidden ancestor after resume.
+  // Prefer the most recently mounted active timeline when the same chat appears twice.
   const threads = Array.from(doc.querySelectorAll(transcript)).filter(eligible);
+  if (threads.length > 1) {
+    const visible = new Visibility();
+    const candidates = threads.filter(el => visible.allows(el)).reverse();
+    return candidates.find(el => el.closest(owner) && el.closest(timeline)) ??
+      candidates.find(el => el.closest(owner)) ?? candidates.find(el => el.closest(timeline)) ?? candidates[0] ?? null;
+  }
   return threads.find(el => el.closest(owner)) ?? threads.find(el => el.closest(timeline)) ??
     Array.from(doc.querySelectorAll(timeline)).find(eligible) ?? threads[0] ??
     Array.from(doc.querySelectorAll('main,[role="main"]')).find(eligible) ?? null;

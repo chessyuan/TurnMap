@@ -15,6 +15,14 @@ it('drops measurements when either the layout or the active conversation changes
   expect(measuredPositions(feed, 'another').size).toBe(0);
 });
 
+it.each([30, 60])('expires old positions even at unchanged dimensions after %i minutes', minutes => {
+  vi.useFakeTimers();
+  const feed = thread();
+  measuredPositions(feed, 'example').set('m1', 700);
+  vi.setSystemTime(Date.now() + minutes * 60_000);
+  expect(measuredPositions(feed, 'example').has('m1')).toBe(false);
+});
+
 it('waits for a fresh window and recognizes a virtualizer recycling the same elements', () => {
   const feed = thread();
   feed.style.overflow = 'auto';

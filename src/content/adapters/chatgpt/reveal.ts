@@ -30,6 +30,7 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
   activeJumps.set(doc, stop);
   signal?.addEventListener('abort', stop, { once: true, signal: life.signal });
   doc.defaultView!.addEventListener('pagehide', stop, { signal: life.signal });
+  doc.addEventListener('freeze', stop, { signal: life.signal });
   doc.addEventListener('visibilitychange', () => { if (doc.hidden) stop(); }, { signal: life.signal });
   const reader = new TurnReader(target.conversationId, owners);
   const href = nativeMessageLink(doc, target);
@@ -74,6 +75,7 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
   const started = Date.now();
   let seeker: IndexedScroll | undefined;
   let orderRequest: AbortController | undefined;
+  let orderDeadline = Infinity;
   let order: Result<readonly string[]> | undefined;
   let aim: (Landing & { scrollTop: number; extent: number; at: number }) | undefined;
   let shell: Element | undefined;
@@ -159,8 +161,10 @@ async function seekMessage(doc: Document, target: MessageRef, reader: TurnReader
           lastMove = now;
           continue;
         }
-        // Keep watching the route, deadline and DOM even if the worker is slow to wake.
+        // Reserve the long deadline for actual rendering, not an unresponsive worker.
+        if (now >= orderDeadline) return { ok: false, error: problem('UNAVAILABLE') };
         if (!orderRequest) {
+          orderDeadline = now + 2000;
           orderRequest = new AbortController();
           void readOrder(target.conversationId, orderRequest.signal, target.messageId).then(
             result => { order = result; },

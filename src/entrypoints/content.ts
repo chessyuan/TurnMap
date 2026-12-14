@@ -3,7 +3,7 @@ import { readDirectoryPage } from '../content/adapters/chatgpt/account-history';
 import { ConversationDirectory } from '../content/adapters/chatgpt/turn-directory';
 import { mountPanel } from '../content/ui/panel';
 import { mountRail } from '../content/ui/rail';
-import { DEFAULT_SETTINGS, type PanelController, type TurnMapSettings } from '../shared';
+import { DEFAULT_SETTINGS, type MessageRepository, type NavigationItem, type PanelController, type TurnMapSettings } from '../shared';
 import { ensureHost } from '../ui/host';
 import { createDataClient, finishPageCapture, openWorkerDatabase } from './data-client';
 import { pageCapture } from './page-capture';
@@ -34,7 +34,16 @@ async function start() {
   if (!ready.ok) { console.warn('TurnMap database unavailable', ready.error.code); return; }
   const data = createDataClient(ready.value);
   let directory: ConversationDirectory | undefined;
+  let indexed: readonly NavigationItem[] = [];
   const adapter = createChatGPTAdapter(document, async (id, signal, messageId) => {
+    // The rail already holds an ordered snapshot. Rebuilding that entire index
+    // from IndexedDB can stall behind a writer just as the worker wakes up.
+    if (id === currentId && directory) {
+      const items = directory.has(messageId) ? directory.seekOrder(indexed) : indexed;
+      if (items.some(row => row.messageId === messageId)) {
+        return { ok: true, value: items.map(item => item.messageId) };
+      }
+    }
     const index = await data.getIndex(id, signal);
     if (!index.ok) return index;
     const local = index.value?.items ?? [];
@@ -58,6 +67,7 @@ async function start() {
     finishCapture = undefined;
     session?.abort();
     directory = undefined;
+    indexed = [];
     currentPanel = currentRail = currentId = undefined;
     session = new AbortController();
     const { signal } = session;
@@ -74,9 +84,21 @@ async function start() {
         head: pages.head, read: readDirectoryPage });
       const capture = pageCapture(applySnapshot, observe, finishPageCapture);
       finishCapture = capture.finish;
-      const navigation = createNavigation(id, adapter, data, messageId => turns.has(messageId), capture, capture.observe);
+      const railIndex: Pick<MessageRepository, 'watchIndex'> = {
+        async *watchIndex(key, life) {
+          for await (const update of data.watchIndex(key, life)) {
+            if (signal.aborted || life.aborted) return;
+            if (update.ok && (!update.value || update.value.conversationId === id)) indexed = update.value?.items ?? [];
+            yield update;
+          }
+        },
+      };
+      const navigation = createNavigation(id, adapter, data, target =>
+        (!target.headingId && turns.has(target.messageId)) || indexed.some(row =>
+          row.messageId === target.messageId && (!target.headingId || row.headings?.some(h => h.id === target.headingId))),
+      capture, capture.observe);
       const services = { repository: data, search: data, navigation, directory: turns, openOptions: requestOptions };
-      currentRail = mountRail(host, id, services, signal, railPreferences(settings));
+      currentRail = mountRail(host, id, { ...services, repository: railIndex }, signal, railPreferences(settings));
       currentPanel = mountPanel(host, id, services, signal) || undefined;
       currentPanel?.setPreferences(settings);
       if (settings.railVisible) turns.start();
@@ -132,6 +154,7 @@ async function start() {
     settingsLife?.abort();
     settingsLife = undefined;
     directory = undefined;
+    indexed = [];
     currentPanel = currentRail = currentId = undefined;
     lastPath = undefined;
     window.clearInterval(timer);

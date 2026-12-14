@@ -8,17 +8,20 @@ interface Row { rank: number; element: Element; rect: DOMRect }
 // Reuse the rectangles already read for the reading marker. Keep only numbers for
 // the current conversation and layout, never DOM references to recycled rows.
 const measurements = new WeakMap<Element, {
-  id: string; width: number; height: number; extent: number; positions: Map<string, number>;
+  id: string; width: number; height: number; extent: number; since: number; positions: Map<string, number>;
 }>();
+
+export function forgetMeasurements(scroller: Element) { measurements.delete(scroller); }
 
 export function measuredPositions(scroller: Element, id: string) {
   const { clientWidth: width, clientHeight: height, scrollHeight: extent } = scroller;
   const prior = measurements.get(scroller);
-  if (prior && prior.id === id && prior.width === width && prior.height === height && prior.extent === extent) {
+  if (prior && prior.id === id && prior.width === width && prior.height === height && prior.extent === extent &&
+      Date.now() - prior.since < 60_000) {
     return prior.positions;
   }
   const positions = new Map<string, number>();
-  measurements.set(scroller, { id, width, height, extent, positions });
+  measurements.set(scroller, { id, width, height, extent, since: Date.now(), positions });
   return positions;
 }
 
@@ -105,12 +108,20 @@ export class IndexedScroll {
     // Wait for fresh ranks, not fresh nodes. Some lists recycle their entire window.
     if (this.awaitingRank === anchors[0]!.rank) return;
     this.awaitingRank = undefined;
+    const projected = project(anchors, this.target, doc, scroller);
     if (!this.usedMeasurement) {
       this.usedMeasurement = true;
       const measured = measuredPositions(scroller, conversationId).get(this.messageId);
       if (measured !== undefined) {
         const offset = Math.max(0, Math.min(extent, measured - origin - inset));
-        if (Math.abs(offset - current) >= 1) {
+        // Reflow can preserve total height while moving the target. Reject an
+        // obsolete edge or wrong direction when the live window contradicts it.
+        const toward = this.target - anchors[0]!.rank;
+        const edge = offset < 1 || offset > extent - 1;
+        const predicted = projected === undefined ? undefined : current + projected - top - inset;
+        const conflicts = (offset - current) * toward <= 0 ||
+          (edge && predicted !== undefined && predicted > height && predicted < extent - height);
+        if (!conflicts && Math.abs(offset - current) >= 1) {
           this.awaitingRank = anchors[0]!.rank;
           return { scroller, top: origin + offset };
         }
@@ -124,7 +135,6 @@ export class IndexedScroll {
       if (rank > this.target && (!this.after || rank <= this.after.rank)) this.after = measure(this.after, rank, offset);
     }
     const lower = this.before, upper = this.after;
-    const projected = project(anchors, this.target, doc, scroller);
     if (projected !== undefined) {
       const destination = current + projected - top - inset;
       // Do not extrapolate outside the document or past a measured opposite boundary.

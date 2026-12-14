@@ -44,6 +44,23 @@ it('only the latest locate may move the page even if an earlier repository read 
   expect(adapter.reveal.mock.calls.map(([ref]) => ref.messageId)).toEqual(['new']);
 });
 
+it('bounds a worker preflight that never replies and releases the next click', async () => {
+  vi.useFakeTimers();
+  try {
+    const { navigation, adapter, repository } = session();
+    repository.getMessage.mockImplementationOnce(() => new Promise(() => {})).mockResolvedValueOnce({ ok: true,
+      value: { conversationId: id, messageId: 'new', role: 'user', text: '继续', state: 'final' } });
+    adapter.reveal.mockResolvedValue({ ok: true, value: undefined });
+    const finished = vi.fn();
+    void navigation.locate({ conversationId: id, messageId: 'old' }).then(finished);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(finished).toHaveBeenCalledWith(expect.objectContaining({ ok: false }));
+    expect(repository.getMessage.mock.calls[0]![1]?.aborted).toBe(true);
+    expect(await navigation.locate({ conversationId: id, messageId: 'new' })).toMatchObject({ ok: true });
+    expect(adapter.reveal.mock.calls.map(([ref]) => ref.messageId)).toEqual(['new']);
+  } finally { vi.useRealTimers(); }
+});
+
 it('ends a second history run as busy and releases the first on cancellation', async () => {
   const { adapter, navigation } = session();
   const ctrl = new AbortController();

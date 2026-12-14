@@ -1,7 +1,7 @@
 import type { MessageRef, Result } from '../../shared';
 import { boundPage, problem } from '../adapters/chatgpt/page';
 import { scrollContainer, visibleBounds } from '../adapters/chatgpt/scroll';
-import { measuredPositions } from '../adapters/chatgpt/seek';
+import { forgetMeasurements, measuredPositions } from '../adapters/chatgpt/seek';
 import { TurnReader, type NodeOwners, type RenderedMessage } from '../adapters/chatgpt/turns';
 import { Visibility } from '../extraction/visible';
 import { resultStream } from './stream';
@@ -71,6 +71,7 @@ export function readingStream(doc: Document, id: string, owners: NodeOwners, sig
     const resize = view.ResizeObserver ? new view.ResizeObserver(schedule) : undefined;
     let measured: Element | null = null;
     function visibilityChanged() {
+      if (measured) forgetMeasurements(measured);
       if (doc.visibilityState !== 'hidden') { schedule(); return; }
       if (frame !== undefined) view.cancelAnimationFrame(frame);
       sample();

@@ -1,5 +1,5 @@
 import { captureToRepository } from '../content/extraction/capture';
-import type { ChatGPTAdapter, ConversationSnapshot, IndexStatus, IndexSummary, MessageRepository, NavigationService } from '../shared';
+import type { ChatGPTAdapter, ConversationSnapshot, IndexStatus, IndexSummary, MessageRef, MessageRepository, NavigationService } from '../shared';
 import { failure } from './protocol';
 
 function summary(index: IndexSummary): IndexSummary {
@@ -7,9 +7,23 @@ function summary(index: IndexSummary): IndexSummary {
   return { conversationId, revision, messageCount, historyStartReached };
 }
 
+// This check precedes reveal's own deadline. A worker that never acknowledges
+// cancellation must not leave the rail busy or move the page after a later click.
+async function confirmMessage(repository: Pick<MessageRepository, 'getMessage'>, target: MessageRef, active: AbortSignal) {
+  const timeout = new AbortController();
+  const signal = AbortSignal.any([active, timeout.signal]);
+  const unavailable = failure('UNAVAILABLE', 'Message confirmation timed out.');
+  const interrupted = new Promise<typeof unavailable>(resolve => {
+    signal.addEventListener('abort', () => resolve(unavailable), { once: true });
+  });
+  const timer = setTimeout(() => timeout.abort(), 2000);
+  try { return await Promise.race([repository.getMessage(target, signal), interrupted]); }
+  finally { clearTimeout(timer); }
+}
+
 export function createNavigation(
   id: string, adapter: ChatGPTAdapter, repository: Pick<MessageRepository, 'applySnapshot' | 'getIndex' | 'getMessage'>,
-  directoryHas?: (id: string) => boolean, liveCapture: Pick<MessageRepository, 'applySnapshot'> = repository,
+  knownTarget?: (target: MessageRef) => boolean, liveCapture: Pick<MessageRepository, 'applySnapshot'> = repository,
   onObserved?: (snapshot: ConversationSnapshot) => void,
 ): NavigationService {
   let capturing = false;
@@ -39,8 +53,8 @@ export function createNavigation(
         if (active.aborted) return cancelled();
         if (!page.ok) return page;
         if (page.value?.conversationId !== id) return changed();
-        if (target.headingId || !directoryHas?.(target.messageId)) {
-          const message = await repository.getMessage(target, active);
+        if (!knownTarget?.(target)) {
+          const message = await confirmMessage(repository, target, active);
           if (active.aborted) return cancelled();
           if (!message.ok) return message;
           if (!message.value) return failure('NOT_FOUND', 'This message is not indexed.');

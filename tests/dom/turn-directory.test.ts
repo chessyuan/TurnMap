@@ -223,6 +223,25 @@ it('checks recent turns on a visible page, stops when disabled and ignores a sib
   } finally { life.abort(); hidden.mockRestore(); vi.useRealTimers(); }
 });
 
+it('rearms an overdue silent check on focus after a suspended tab wakes', async () => {
+  vi.useFakeTimers();
+  const life = new AbortController();
+  const read = vi.fn(async () => ok([item(1)], null));
+  const d = new ConversationDirectory('c', 5, life.signal, read);
+  try {
+    d.setSilentRefresh(document, true);
+    d.start(); await vi.advanceTimersByTimeAsync(1);
+    expect(read).toHaveBeenCalledOnce();
+    vi.setSystemTime(Date.now() + 3_600_000);
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    await vi.advanceTimersByTimeAsync(1250);
+    expect(read).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(59_000);
+    expect(read).toHaveBeenCalledTimes(2);
+  } finally { life.abort(); vi.useRealTimers(); }
+});
+
 it('rechecks a missing tail once per burst and never rewinds a newer mounted prompt', async () => {
   vi.useFakeTimers();
   const life = new AbortController();

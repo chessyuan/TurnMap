@@ -92,6 +92,36 @@ test('updates and locates a new live prompt while an earlier snapshot is waiting
   await expect(page.getByRole('button', { name: /定位到搜索结果/ })).toContainText(third!.question);
 });
 
+test('the order already displayed by the rail still works while a new index read is blocked', async ({ page, context }) => {
+  const id = conversationId();
+  const rows = Array.from({ length: 24 }, (_, i) =>
+    '<article data-message-id="m' + i + '" data-message-author-role="user">继续</article>');
+  await page.route(url(id), route => route.fulfill({ contentType: 'text/html; charset=utf-8', body:
+    '<!doctype html><style>article{height:100px}#feed{height:400px;overflow:auto;overflow-anchor:none}</style>' +
+    '<main><div id="feed">' + rows.join('') + '</div></main>' }));
+  await page.goto(url(id));
+  const rail = page.getByRole('listbox', { name: '提问导航' });
+  await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', '24');
+  const hold = await holdIndexWrites(context.serviceWorkers().find(w => w.url().endsWith('/background.js'))!);
+  try {
+    await page.locator('#feed').evaluate((feed, rows) => {
+      feed.innerHTML = '<div style="height:2000px"></div>' + rows.slice(20).join('');
+      feed.scrollTop = 2000;
+      feed.addEventListener('scroll', () => {
+        if (feed.scrollTop < 500) feed.innerHTML = rows.join('');
+      });
+    }, rows);
+    await awaitPaint(page);
+    await rail.press('Home');
+    await rail.getByRole('option', { name: '提问 1，继续', exact: true }).click();
+    await expect(page.locator('[data-message-id="m0"]')).toBeInViewport({ timeout: 1400 });
+    await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  } finally {
+    await hold.evaluate(release => release());
+    await hold.dispose();
+  }
+});
+
 test('observes the current conversation when a previous route keeps an inactive transcript mounted', async ({ page }) => {
   const [first, second] = rounds('活动页面', 2);
   const chat = await branchPage(page, [first!]);

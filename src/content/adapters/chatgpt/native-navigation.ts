@@ -1,25 +1,35 @@
 import type { MessageRef, Result } from '../../../shared';
 import { listenForScrollIntent, type Landing } from './anchor';
-import { activePage, boundPage, problem } from './page';
+import { boundPage, conversationRoot, problem } from './page';
 import { alignMessage, scrollContainer, visibleBounds, waitForLayout } from './scroll';
 import type { TurnReader } from './turns';
 
-const recognized = new WeakMap<Document, { id: string; root: Element }>();
+// Keep route capability across a transient unmount, never the old DOM tree.
+const recognized = new WeakMap<Document, { id: string; lastActive: number }>();
+const idleMs = 60_000;
 
-function transcript(doc: Document, id: string) {
-  const prior = recognized.get(doc);
-  if (prior?.id === id && prior.root.isConnected &&
-      prior.root.getAttribute('data-chatgpt-conversation-selection-target') === id && activePage(prior.root)) return prior.root;
-  const selector = '[data-thread-find-target="conversation"][data-chatgpt-conversation-selection-target="' + CSS.escape(id) + '"]';
-  const root = Array.from(doc.querySelectorAll(selector)).find(activePage);
-  if (root) recognized.set(doc, { id, root });
-  return root;
+function supportsRoute(doc: Document, id: string) {
+  let state = recognized.get(doc);
+  if (state?.id === id) return true;
+  const root = conversationRoot(doc);
+  if (root?.getAttribute('data-chatgpt-conversation-selection-target') !== id ||
+      !root.matches('[data-thread-find-target="conversation"]')) return false;
+  if (!state) {
+    const session = { id, lastActive: Date.now() };
+    const invalidate = () => { session.lastActive = -Infinity; };
+    for (const event of ['visibilitychange', 'freeze', 'resume']) doc.addEventListener(event, invalidate);
+    state = session;
+    recognized.set(doc, state);
+  } else {
+    state.id = id;
+    state.lastActive = Date.now();
+  }
+  return true;
 }
 
 /** The ChatGPT conversation route consumes messageId after its own turn list finishes scrollToKey. */
 export function nativeMessageLink(doc: Document, target: MessageRef): string | null {
-  if (!boundPage(doc, target.conversationId).ok ||
-      (!transcript(doc, target.conversationId) && recognized.get(doc)?.id !== target.conversationId)) return null;
+  if (!boundPage(doc, target.conversationId).ok || !supportsRoute(doc, target.conversationId)) return null;
   const url = new URL(doc.location.href);
   for (const name of ['message', 'historySearchQuery', 'selectedTextQuery', 'selectedTextOccurrence']) url.searchParams.delete(name);
   url.searchParams.set('messageId', target.messageId);
@@ -98,17 +108,20 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
   try {
     const start = boundPage(doc, target.conversationId, active);
     if (!start.ok) return start;
-    // A sent bubble can be visible before the site's message route knows its ID.
-    // The caller holds and verifies the mounted prompt across layout frames.
-    if (!target.headingId && !new URL(doc.location.href).searchParams.has('messageId')) {
-      const find = () => {
-        const root = transcript(doc, target.conversationId);
-        return root && reader.find(root, target.messageId);
-      };
-      const before = find();
-      const visible = before && startsOnScreen(doc, before);
-      if (before && (visible || newlyAppended)) {
-        if (!visible) alignMessage(doc, before, scrollContainer(doc, before));
+    const route = recognized.get(doc);
+    const resumed = !route || Date.now() - route.lastActive >= idleMs;
+    const find = (root = conversationRoot(doc)) => root && reader.find(root, target.messageId, target.headingId);
+    const root = conversationRoot(doc);
+    const before = !target.headingId || resumed ? find(root) : null;
+    const scroller = root && scrollContainer(doc, before ?? root);
+    const offset = scroller?.scrollTop;
+    const extent = scroller?.scrollHeight;
+    // Do not replay browser navigation on a dormant tab for an already mounted
+    // message. Re-read the current ID and first line after moving the live viewport.
+    if (before && scroller && !new URL(doc.location.href).searchParams.has('messageId')) {
+      const visible = startsOnScreen(doc, before);
+      if (visible || newlyAppended || resumed) {
+        if (!visible) alignMessage(doc, before, scroller);
         if (before === find() && startsOnScreen(doc, before)) return landed(before);
       }
     }
@@ -121,23 +134,36 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
         if (!new URL(doc.location.href).searchParams.has('messageId')) consumed = view.history.state;
       }, { capture: true, signal: active });
       notifyRouter(view, url);
+    } else {
+      // A suspended router can have the right URL without having handled it.
+      // Re-deliver the explicit click without taking ownership of an existing link.
+      view.dispatchEvent(new view.PopStateEvent('popstate', { state: origin }));
     }
-    let progress = Date.now();
-    doc.addEventListener('scroll', event => {
-      const root = transcript(doc, target.conversationId);
-      if (event.target === doc || root && event.target instanceof Element && event.target.contains(root)) progress = Date.now();
-    }, { capture: true, passive: true, signal: active });
+    // Some routers reset the thread during popstate. Correct it before paint
+    // using the same live ID, or leave a completely empty placeholder in place.
+    if (scroller && offset && scroller.scrollTop === 0 && boundPage(doc, target.conversationId, active).ok) {
+      if (before && before === find() && !startsOnScreen(doc, before)) {
+        withdraw();
+        if (!active.aborted && before === find()) {
+          alignMessage(doc, before, scroller);
+          if (before === find() && startsOnScreen(doc, before)) return landed(before);
+        }
+      } else if (!before && root && root === conversationRoot(doc) && scroller.scrollHeight === extent &&
+          !root.querySelector('[data-message-id],[data-chatgpt-search-message-ids]')) {
+        scroller.scrollTop = offset;
+      }
+    }
+    const started = Date.now();
     while (Date.now() < deadline) {
       const page = boundPage(doc, target.conversationId, active);
       if (!page.ok) return page;
       const pending = new URL(doc.location.href).searchParams.get('messageId');
       if (pending !== null && pending !== target.messageId) return { ok: false, error: problem('ABORTED') };
-      // Let the site own the first scroll. A stalled route may leave the URL intact, or
-      // consume it before the virtual list has found the message. Leave time for one local seek.
-      const idle = Date.now() - progress;
-      if (pending === null || idle >= 2200) {
-        const root = transcript(doc, target.conversationId);
-        const element = root && reader.find(root, target.messageId, target.headingId);
+      // Unrelated scroll events (streaming, restoration) do not prove progress
+      // toward this ID and must not keep the local fallback waiting indefinitely.
+      const elapsed = Date.now() - started;
+      if (pending === null || elapsed >= 320) {
+        const element = find();
         if (pending === null && element && !adjusted) {
           // Once the site consumes the ID, fix a covered first line before the next paint.
           // A target still offscreen may be in the middle of a native virtual-list jump.
@@ -152,11 +178,19 @@ export async function followNativeLink(doc: Document, target: MessageRef, href: 
               behavior: 'instant' });
           }
         }
-        if (element && startsOnScreen(doc, element)) return landed(element);
-        if (idle >= (pending === null ? 1200 : element ? 2200 : 5000)) break;
+        if (element && startsOnScreen(doc, element)) {
+          if (route && pending === null) route.lastActive = Date.now();
+          return landed(element);
+        }
+        // The page can bring a long answer into view in two steps, first the
+        // middle and then the first line. Only this target gets the extra time.
+        const partial = pending === null && element && visibleBounds(doc, element);
+        const limit = element ? (partial ? 1200 : 320) : (pending === null ? 1000 : 1600);
+        if (elapsed >= limit) break;
       }
       await waitForLayout(view, 80, active, navigation);
     }
+    if (route) route.lastActive = -Infinity;
     return { ok: false, error: problem('NOT_RENDERED') };
   } catch {
     return { ok: false, error: problem('ADAPTER_UNAVAILABLE') };

@@ -86,7 +86,7 @@ export function holdLanding(doc: Document, id: string, initial: Landing, signal:
     schedule();
   }
   function checkRoute() {
-    if (view.performance.now() - arrived >= duration || !boundPage(doc, id, signal).ok) stop();
+    if (Date.now() >= expires || view.performance.now() - arrived >= duration || !boundPage(doc, id, signal).ok) stop();
   }
   function check() {
     frame = 0;
