@@ -14,7 +14,7 @@ const center = { block: 'center', inline: 'nearest', behavior: 'instant' } as co
 export function cancelJump(doc: Document) { activeJumps.get(doc)?.(); }
 
 export async function revealMessage(doc: Document, target: MessageRef, owners: NodeOwners, signal?: AbortSignal,
-  readOrder?: ReadMessageOrder, newlyAppended = false): Promise<Result<void>> {
+  readOrder?: ReadMessageOrder, newlyAppended = false, firstWindow?: Promise<boolean>): Promise<Result<void>> {
   const page = boundPage(doc, target?.conversationId, signal);
   if (!page.ok) return page;
   if (typeof target.messageId !== 'string' || !target.messageId.trim() ||
@@ -32,9 +32,24 @@ export async function revealMessage(doc: Document, target: MessageRef, owners: N
   doc.defaultView!.addEventListener('pagehide', stop, { signal: life.signal });
   doc.addEventListener('freeze', stop, { signal: life.signal });
   doc.addEventListener('visibilitychange', () => { if (doc.hidden) stop(); }, { signal: life.signal });
+  const deadline = Date.now() + 15_000;
+  if (firstWindow) {
+    // Choose the route only once the new transcript exists. Sending popstate to
+    // an empty shell can consume the link without ever reaching the turn list.
+    const waiting = new AbortController();
+    listenForScrollIntent(doc, event => { if (event.isTrusted) stop(); }, waiting.signal);
+    const mounted = await Promise.race([firstWindow,
+      waitForLayout(doc.defaultView!, deadline - Date.now(), AbortSignal.any([life.signal, waiting.signal]))]);
+    waiting.abort();
+    const current = boundPage(doc, target.conversationId, life.signal);
+    if (!current.ok) { stop(); return current; }
+    if (!mounted || Date.now() >= deadline) {
+      stop();
+      return { ok: false, error: problem(mounted === false ? 'ABORTED' : 'ADAPTER_UNAVAILABLE') };
+    }
+  }
   const reader = new TurnReader(target.conversationId, owners);
   const href = nativeMessageLink(doc, target);
-  const deadline = Date.now() + 15_000;
   const attempts = new ScrollAttempts();
   const native = href ? await followNativeLink(doc, target, href, reader, life.signal, newlyAppended, deadline) : null;
   if (native && !native.ok && (native.error.code !== 'NOT_RENDERED' || Date.now() >= deadline)) {

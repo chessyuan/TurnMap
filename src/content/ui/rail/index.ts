@@ -56,6 +56,7 @@ export function mountRail(
   let indexedItems: readonly NavigationItem[] = [];
   let active: MessageId | null = null;
   let readingId: MessageId | null = null;
+  let hasSeenReading = false;
   const tickForMessage = new Map<MessageId, MessageId>();
   let cursor: MessageId | null = null;
   let choosingByKey = false;
@@ -274,7 +275,11 @@ export function mountRail(
     clearStatus();
     const label = item.role === 'assistant' ? '回答' : '提问';
     const href = services.navigation.messageLink?.(item);
-    const progressText = href ? '正在由 ChatGPT 定位' + label + '…' : '正在定位' + label + '。若页面停在空白处，请在对话中轻滚一下。';
+    // A wheel gesture cancels a queued click. Only suggest nudging a legacy
+    // virtual list once this conversation has actually had a reading position.
+    const progressText = href ? '正在由 ChatGPT 定位' + label + '…'
+      : hasSeenReading ? '正在定位' + label + '。若页面停在空白处，请在对话中轻滚一下。'
+      : '正在定位' + label + '，请稍候…';
     progressTimer = win.setTimeout(() => {
       if (!operation.signal.aborted && !signal.aborted) {
         clearStatus();
@@ -287,7 +292,8 @@ export function mountRail(
       if (operation.signal.aborted || signal.aborted || list.indexOf(item.messageId) < 0) return;
       if (!result.ok && result.error.code !== 'ABORTED') {
         announce(result.error.code === 'NOT_RENDERED'
-          ? '此' + label + '尚未显示。请确认当前对话分支，或稍后重试。' : '暂时无法定位此' + label, href, item.messageId);
+          ? '此' + label + '尚未显示。请确认当前对话分支，或稍后重试。' : '暂时无法定位此' + label,
+          href ?? services.navigation.messageLink?.(item), item.messageId);
       }
     } catch {
       if (!operation.signal.aborted && !signal.aborted) announce('暂时无法定位此消息', null, item.messageId);
@@ -426,6 +432,7 @@ export function mountRail(
         }
         if (result.value && result.value.conversationId !== conversationId) continue;
         readingId = result.value?.messageId ?? null;
+        if (readingId !== null) hasSeenReading = true;
         if (followReading()) render();
       }
     } catch {

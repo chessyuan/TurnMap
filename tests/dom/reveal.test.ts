@@ -2,6 +2,44 @@ import { expect, it, vi } from 'vitest';
 import { createChatGPTAdapter } from '../../src/content/adapters/chatgpt';
 import { controller, observe, thread, turn } from './fixture';
 
+it('limits an unmounted first window to the jump deadline and never replays a timed-out click', async () => {
+  vi.useFakeTimers();
+  const readOrder = vi.fn();
+  const stream = observe(createChatGPTAdapter(document, readOrder));
+  expect((await stream.next()).messages).toHaveLength(0);
+  const jump = stream.adapter.reveal({ conversationId: 'example', messageId: 'wanted' });
+  await vi.advanceTimersByTimeAsync(15_001);
+  expect(await jump).toMatchObject({ error: { code: 'ADAPTER_UNAVAILABLE' } });
+  const row = turn('wanted', '继续');
+  const scroll = vi.spyOn(row.firstElementChild!, 'scrollIntoView');
+  thread().append(row);
+  await vi.advanceTimersByTimeAsync(500);
+  expect(scroll).not.toHaveBeenCalled();
+  expect(readOrder).not.toHaveBeenCalled();
+});
+
+it('releases a pending reveal when the initial observer is closed', async () => {
+  const stream = observe();
+  await stream.next();
+  const jump = stream.adapter.reveal({ conversationId: 'example', messageId: 'wanted' });
+  await stream.iterator.return?.();
+  expect(await jump).toMatchObject({ error: { code: 'ABORTED' } });
+});
+
+it('does not let a one-shot branch check block navigation in a mounted conversation', async () => {
+  const row = turn('wanted', '继续');
+  thread().append(row);
+  vi.spyOn(row.firstElementChild!, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 60, 200, 30));
+  const stream = observe();
+  await stream.next();
+  await new Promise(resolve => requestAnimationFrame(resolve));
+  const check = observe(stream.adapter);
+  await check.next();
+  const jump = stream.adapter.reveal({ conversationId: 'example', messageId: 'wanted' });
+  await check.iterator.return?.();
+  expect(await jump).toEqual({ ok: true, value: undefined });
+});
+
 it('uses a previously observed turn shell to reveal the exact heading after a delayed remount', async () => {
   const shell = turn('answer', '', 'assistant');
   shell.dataset.turnIdContainer = 'request-42';

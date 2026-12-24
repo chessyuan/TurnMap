@@ -479,6 +479,136 @@ test('paginates 1200 long rounds with three mounted and opens twelve distant pro
   }
 });
 
+// The directory response can beat React's new transcript, even on a very fast connection.
+async function switchBeforeMount(page: Page, stage: 'absent' | 'old' | 'empty') {
+  const { rail } = await longPage(page, 30);
+  await expect(rail.getByRole('option').first()).toHaveAttribute('aria-setsize', '15');
+  const id = conversationId();
+  const path = '/c/' + id + '?keep=1#here';
+  await page.route('https://chatgpt.com/backend-api/conversations/' + id + '**', r => r.fulfill({
+    json: { conversation_id: id, current_node: 'q4', messages: [1, 2, 3, 4].map(n => message(n, 'user')),
+      page_info: { has_previous_page: false } },
+  }));
+  const requests = await page.evaluateHandle(({ id, path, stage, turns }) => {
+    const calls: string[] = [];
+    const main = document.querySelector('main')!;
+    if (stage === 'absent') main.remove();
+    if (stage === 'empty') {
+      const root = main.querySelector<HTMLElement>('[data-thread-find-target]')!;
+      root.dataset.chatgptConversationSelectionTarget = id;
+      root.replaceChildren();
+    }
+    history.pushState({ draft: 'kept' }, '', path);
+    window.addEventListener('popstate', () => {
+      const address = new URL(location.href);
+      const key = address.searchParams.get('messageId');
+      if (!key) return;
+      calls.push(key);
+      const live = document.querySelector('[data-ready]');
+      if (live && (key === 'q1' || key === 'q2')) {
+        live.insertAdjacentHTML('afterbegin', turns[key]);
+        live.querySelector('[data-chatgpt-search-message-ids="' + key + '"]')!.scrollIntoView();
+      }
+      address.searchParams.delete('messageId');
+      history.replaceState(history.state, '', address);
+    });
+    return calls;
+  }, { id, path, stage, turns: { q1: row(1), q2: row(2) } });
+  const mount = () => page.evaluate(({ id, html }) => {
+    document.querySelector('main')?.remove();
+    document.body.insertAdjacentHTML('afterbegin', '<main><div id="feed" role="region" data-app-action-timeline-scroll>' +
+      '<div data-thread-find-target="conversation" data-chatgpt-conversation-selection-target="' + id +
+      '">' + html + '</div></div></main>');
+    // A virtual list binds its scroll handler at layout, after inserting the first rows.
+    requestAnimationFrame(() => document.querySelector('[data-thread-find-target]')!.setAttribute('data-ready', ''));
+  }, { id, html: row(3) + row(4) });
+  const tick = (n: number) => rail.getByRole('option', { name: '提问 ' + n + '，继续 ' + n, exact: true });
+  return { tick, mount, requests, path };
+}
+
+for (const stage of ['absent', 'old', 'empty'] as const) {
+  test('first click after switching waits for the new transcript: ' + stage, async ({ page }) => {
+    const { tick, mount, requests, path } = await switchBeforeMount(page, stage);
+    await tick(1).click();
+    expect(await requests.jsonValue()).toEqual([]);
+    await mount();
+    await expect(page.locator('[data-ready] [data-chatgpt-search-message-ids="q1"]')).toBeInViewport({ ratio: 1, timeout: 2000 });
+    await expect(page.locator('.tm-rail-status')).toBeEmpty();
+    expect(await requests.jsonValue()).toEqual(['q1']);
+    expect(page.url()).toBe('https://chatgpt.com' + path);
+    expect(await page.evaluate(() => history.state.draft)).toBe('kept');
+  });
+}
+
+test('only the last click survives a switch while the new transcript is loading', async ({ page }) => {
+  const { tick, mount, requests } = await switchBeforeMount(page, 'empty');
+  await tick(1).click();
+  await tick(2).click();
+  await mount();
+  await expect(page.locator('[data-ready] [data-chatgpt-search-message-ids="q2"]')).toBeInViewport({ ratio: 1, timeout: 2000 });
+  expect(await requests.jsonValue()).toEqual(['q2']);
+});
+
+test('a wheel gesture cancels a pending first click without losing later navigation', async ({ page }) => {
+  const { tick, mount, requests } = await switchBeforeMount(page, 'absent');
+  await tick(1).click();
+  const status = page.locator('.tm-rail-status');
+  await expect(status).toContainText('正在定位');
+  await expect(status).not.toContainText('轻滚');
+  await page.mouse.move(130, 110);
+  await page.mouse.wheel(0, 120);
+  await expect(status).toBeEmpty();
+  await mount();
+  await tick(2).click();
+  await expect(page.locator('[data-ready] [data-chatgpt-search-message-ids="q2"]')).toBeInViewport();
+  expect(await requests.jsonValue()).toEqual(['q2']);
+});
+
+test('leaving the loading chat drops its click even when returning to the same URL', async ({ page }) => {
+  const { tick, mount, requests, path } = await switchBeforeMount(page, 'old');
+  await tick(1).click();
+  await page.evaluate(next => {
+    history.pushState({}, '', next);
+    document.querySelector('main')!.innerHTML = '<p data-message-author-role="user" data-message-id="other">Other chat</p>';
+  }, '/c/' + conversationId());
+  await expect(page.getByRole('option', { name: /Other chat/ })).toBeVisible();
+  await page.evaluate(path => {
+    document.querySelector('main')!.remove();
+    history.pushState({}, '', path);
+  }, path);
+  await expect(tick(1)).toBeVisible();
+  await mount();
+  await expect(tick(3)).toHaveAttribute('aria-current', 'location');
+  expect(await requests.jsonValue()).toEqual([]);
+});
+
+test('an indexed click before a returning chat mounts works without a directory response', async ({ page }) => {
+  const { rail, address, id } = await longPage(page, 4, [1, 2, 3, 4]);
+  await page.getByRole('button', { name: '打开对话导航' }).click();
+  await page.getByRole('tab', { name: '目录', exact: true }).click();
+  await expect(page.getByRole('button', { name: '定位到 继续 1', exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await page.route('https://chatgpt.com/backend-api/conversations/' + id + '**', r => r.fulfill({ status: 503 }));
+  await page.evaluate(() => {
+    history.pushState({}, '', '/');
+    document.querySelector('main')!.remove();
+  });
+  await expect(rail).toHaveCount(0);
+  await page.evaluate(address => history.pushState({}, '', address), address);
+  const first = rail.getByRole('option', { name: '提问 1，继续 1', exact: true });
+  await first.click();
+  await expect(page.locator('.tm-rail-status')).toContainText('定位');
+  await page.evaluate(html => {
+    document.body.insertAdjacentHTML('afterbegin', '<main><div id="feed">' + html + '</div></main>');
+    const feed = document.querySelector('#feed')!;
+    feed.scrollTop = feed.scrollHeight;
+  }, [1, 2, 3, 4].map(row).join(''));
+  await expect(page.locator('[data-chatgpt-search-message-ids="q1"]')).toBeInViewport({ ratio: 1 });
+  await expect(first).toHaveAttribute('aria-current', 'location');
+  await expect(page.locator('.tm-rail-status')).toBeEmpty();
+  expect(page.url()).toBe(address);
+});
+
 test('discards an outstanding older page after switching conversations in the same tab', async ({ page }) => {
   const { rail, id } = await longPage(page, 150);
   const option = rail.getByRole('option').first();
